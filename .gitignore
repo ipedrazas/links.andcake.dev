@@ -1,0 +1,9 @@
+# Built frontend bundles (run `task generate:web`)
+/internal/web/static/dist/
+node_modules/
+
+# Local environment and build output
+.env
+/bin/
+/tmp/
+.task/

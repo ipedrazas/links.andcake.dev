@@ -1,0 +1,80 @@
+# Local development stack. Credentials here are for local use only.
+name: links
+
+x-app: &app
+  build: .
+  image: links-app:dev
+  environment:
+    DATABASE_URL: postgres://links:links@postgres:5432/links?sslmode=disable
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: links
+      POSTGRES_PASSWORD: links
+      POSTGRES_DB: links
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U links -d links"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # S3-compatible object storage (stands in for Tigris). Unused until phase 3.
+  objectstore:
+    image: versity/versitygw:v1.12.0
+    command: ["posix", "/data"]
+    environment:
+      ROOT_ACCESS_KEY: links
+      ROOT_SECRET_KEY: links-secret
+    ports:
+      - "127.0.0.1:${OBJECTSTORE_PORT:-7070}:7070"
+    volumes:
+      - objectdata:/data
+
+  # Catches outgoing email; web UI on http://localhost:8025. Unused until phase 8.
+  mailpit:
+    image: axllent/mailpit:v1.35
+    ports:
+      - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025"
+      - "127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025"
+
+  # Headless Chrome for page capture. Unused until phase 2.
+  chrome:
+    image: chromedp/headless-shell:stable
+
+  migrate:
+    <<: *app
+    command: ["migrate"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  server:
+    <<: *app
+    command: ["server"]
+    ports:
+      - "127.0.0.1:${SERVER_PORT:-8080}:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "server", "-healthcheck"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  worker:
+    <<: *app
+    command: ["worker"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:
+  objectdata:
