@@ -1,0 +1,13 @@
+{
+  "name": "links-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/review.ts --bundle --format=esm --target=es2022 --minify --sourcemap --outdir=../internal/web/static/dist",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  }
+}

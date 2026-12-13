@@ -1,0 +1,128 @@
+version: "3"
+
+env:
+  DATABASE_URL: '{{.DATABASE_URL | default "postgres://links:links@localhost:5432/links?sslmode=disable"}}'
+
+vars:
+  DEPS: postgres objectstore mailpit chrome
+
+tasks:
+  default:
+    desc: List available tasks
+    silent: true
+    cmds:
+      - task --list
+
+  up:
+    desc: Build and start the whole stack in Docker
+    cmds:
+      - docker compose up --build --detach --wait
+
+  down:
+    desc: Stop the stack (add `-- --volumes` to also delete its data)
+    cmds:
+      - docker compose down {{.CLI_ARGS}}
+
+  dev:
+    desc: Run server and worker from source against dependencies in Docker
+    cmds:
+      - docker compose up --detach --wait {{.DEPS}}
+      - task: generate:web
+      - task: migrate
+      - task: dev:run
+
+  dev:run:
+    internal: true
+    deps: [dev:server, dev:worker]
+
+  dev:server:
+    internal: true
+    cmds:
+      - go run ./cmd/server
+
+  dev:worker:
+    internal: true
+    cmds:
+      - go run ./cmd/worker
+
+  migrate:
+    desc: Apply database migrations to DATABASE_URL
+    cmds:
+      - go run ./cmd/migrate
+
+  generate:
+    desc: Regenerate sqlc code and build the frontend bundles
+    cmds:
+      - task: generate:sqlc
+      - task: generate:web
+
+  generate:sqlc:
+    desc: Regenerate Go code from SQL queries
+    cmds:
+      - sqlc generate
+
+  generate:web:
+    desc: Build the frontend bundles
+    dir: web
+    cmds:
+      - task: web:install
+      - npm run build
+
+  generate:check:
+    desc: Fail if generated code is out of date
+    cmds:
+      - task: generate
+      - cmd: test -z "$(git status --porcelain)" || (git status --short && echo "generated files are out of date; run 'task generate' and commit" && exit 1)
+        silent: true
+
+  web:install:
+    internal: true
+    dir: web
+    sources: [package.json, package-lock.json]
+    generates: [node_modules/.package-lock.json]
+    cmds:
+      - npm ci
+
+  lint:
+    desc: Lint Go and type-check TypeScript
+    cmds:
+      - golangci-lint run ./...
+      - task: lint:web
+
+  lint:web:
+    internal: true
+    dir: web
+    cmds:
+      - task: web:install
+      - npm run typecheck
+
+  test:
+    desc: Run unit tests (no Docker needed)
+    cmds:
+      - go test -race ./...
+
+  test:integration:
+    desc: Run unit and integration tests (needs Docker for Testcontainers)
+    cmds:
+      - go test -race -tags=integration ./...
+
+  test:e2e:
+    desc: Start the stack and run end-to-end tests against it
+    env:
+      BASE_URL: 'http://localhost:{{.SERVER_PORT | default "8080"}}'
+    cmds:
+      - task: up
+      - go test -count=1 -tags=e2e ./e2e/...
+
+  build:
+    desc: Build the application image
+    cmds:
+      - docker compose build
+
+  ci:
+    desc: Run everything CI runs
+    cmds:
+      - task: lint
+      - task: generate:check
+      - task: test:integration
+      - task: test:e2e

@@ -1,0 +1,7 @@
+.git
+.github
+.task
+docs
+plans
+**/node_modules
+internal/web/static/dist
