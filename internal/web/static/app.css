@@ -1,0 +1,109 @@
+:root {
+  color-scheme: light dark;
+  --text: #1b1d21;
+  --muted: #5b616b;
+  --line: #d9dce1;
+  --bg: #ffffff;
+  --panel: #f5f6f8;
+  --accent: #1a56c4;
+  --error: #b3261e;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  line-height: 1.5;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: #e8eaed;
+    --muted: #a3a9b3;
+    --line: #3a3f47;
+    --bg: #16181c;
+    --panel: #1f2227;
+    --accent: #8ab4f8;
+    --error: #f2b8b5;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  color: var(--text);
+  background: var(--bg);
+}
+
+a { color: var(--accent); }
+
+.start {
+  max-width: 40rem;
+  margin: 12vh auto 0;
+  padding: 0 1.25rem;
+}
+
+.start h1 { margin: 0 0 0.5rem; font-size: 1.75rem; }
+.start p { color: var(--muted); }
+.start label { display: block; margin: 1.5rem 0 0.35rem; font-weight: 600; }
+
+.row { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+
+input[type="url"] {
+  flex: 1 1 16rem;
+  min-width: 0;
+  padding: 0.6rem 0.75rem;
+  font: inherit;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+input[aria-invalid="true"] { border-color: var(--error); }
+
+button {
+  padding: 0.6rem 1rem;
+  font: inherit;
+  font-weight: 600;
+  color: #fff;
+  background: #1a56c4;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.error { margin: 0.5rem 0 0; color: var(--error); }
+
+.review-header {
+  padding: 0.75rem 1.25rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.review-header h1 {
+  margin: 0;
+  font-size: 1.1rem;
+  overflow-wrap: anywhere;
+}
+
+.source {
+  margin: 0.15rem 0 0;
+  font-size: 0.875rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.snapshot {
+  display: block;
+  width: 100%;
+  /* Until the page inside reports its real height. */
+  height: 100vh;
+  border: 0;
+  background: #fff;
+}
+
+.notice {
+  max-width: 40rem;
+  margin: 10vh auto 0;
+  padding: 0 1.25rem;
+}
+
+.notice h2 { margin: 0 0 0.5rem; font-size: 1.25rem; }
+.notice.failed h2 { color: var(--error); }

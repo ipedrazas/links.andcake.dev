@@ -4,8 +4,15 @@ name: links
 x-app: &app
   build: .
   image: links-app:dev
-  environment:
-    DATABASE_URL: postgres://links:links@postgres:5432/links?sslmode=disable
+
+x-app-env: &app-env
+  DATABASE_URL: postgres://links:links@postgres:5432/links?sslmode=disable
+  S3_ENDPOINT: http://objectstore:7070
+  S3_REGION: us-east-1
+  S3_BUCKET: snapshots
+  S3_ACCESS_KEY: links
+  S3_SECRET_KEY: links-secret
+  S3_CREATE_BUCKET: "true"
 
 services:
   postgres:
@@ -24,7 +31,7 @@ services:
       timeout: 3s
       retries: 30
 
-  # S3-compatible object storage (stands in for Tigris). Unused until phase 3.
+  # S3-compatible object storage (stands in for Tigris).
   objectstore:
     image: versity/versitygw:v1.12.0
     command: ["posix", "/data"]
@@ -43,17 +50,30 @@ services:
       - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025"
       - "127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025"
 
-  # Headless Chrome for page capture, driven over the DevTools protocol.
+  # The only way out for the capture browser. It refuses to connect to
+  # anything that is not a public internet address.
+  egress:
+    <<: *app
+    command: ["egress"]
+    networks: [default, capture]
+
+  # Headless Chrome that loads pages chosen by strangers. It sits on a network
+  # with no route to the internet or to the other services, and is told to
+  # send everything, loopback included, through the egress proxy.
   chrome:
     image: chromedp/headless-shell:stable
-    ports:
-      - "127.0.0.1:${CHROME_PORT:-9222}:9222"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    command:
+      - --proxy-server=http://egress:3128
+      - --proxy-bypass-list=<-loopback>
+    networks: [capture]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on: [egress]
 
   migrate:
     <<: *app
     command: ["migrate"]
+    environment: *app-env
     depends_on:
       postgres:
         condition: service_healthy
@@ -61,11 +81,19 @@ services:
   server:
     <<: *app
     command: ["server"]
+    environment:
+      <<: *app-env
+      APP_ORIGIN: http://localhost:${SERVER_PORT:-8080}
+      SNAPSHOT_ORIGIN: http://localhost:${SNAPSHOT_PORT:-8081}
+      SNAPSHOT_TOKEN_KEY: local-development-key-not-a-secret-0123456789
     ports:
       - "127.0.0.1:${SERVER_PORT:-8080}:8080"
+      - "127.0.0.1:${SNAPSHOT_PORT:-8081}:8081"
     depends_on:
       migrate:
         condition: service_completed_successfully
+      objectstore:
+        condition: service_started
     healthcheck:
       test: ["CMD", "server", "-healthcheck"]
       interval: 2s
@@ -75,9 +103,33 @@ services:
   worker:
     <<: *app
     command: ["worker"]
+    environment:
+      <<: *app-env
+      CHROME_URL: ws://chrome:9222
+    networks: [default, capture]
     depends_on:
       migrate:
         condition: service_completed_successfully
+      objectstore:
+        condition: service_started
+      chrome:
+        condition: service_started
+
+  # A second, unrestricted Chrome for tools run from this machine: the
+  # capture command-line tool and browser tests. Started only on request
+  # (`--profile tools`). The worker never uses it.
+  browser:
+    image: chromedp/headless-shell:stable
+    profiles: [tools]
+    ports:
+      - "127.0.0.1:${CHROME_PORT:-9222}:9222"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+networks:
+  # No gateway: containers here can reach each other and nothing else.
+  capture:
+    internal: true
 
 volumes:
   pgdata:

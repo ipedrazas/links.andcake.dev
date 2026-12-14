@@ -6,3 +6,10 @@ RETURNING *;
 -- name: GetUserByEmail :one
 SELECT * FROM users
 WHERE email = $1;
+
+-- name: UpsertUser :one
+-- Returns the user with this email, creating it if needed.
+INSERT INTO users (email, display_name)
+VALUES ($1, $2)
+ON CONFLICT (email) DO UPDATE SET email = users.email
+RETURNING *;

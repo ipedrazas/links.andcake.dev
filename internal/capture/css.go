@@ -14,9 +14,15 @@ var cssURL = regexp.MustCompile(`(?i)url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"\s]*))
 // empty resource, so the browser makes no request for it.
 const blankURL = "data:,"
 
+// fontDisplay matches the two font-display values that let a browser give up
+// on a web font that is not ready at once. A snapshot should render the same
+// way every time, so they become "swap".
+var fontDisplay = regexp.MustCompile(`(?i)(font-display\s*:\s*)(optional|fallback)`)
+
 // rewriteCSS replaces every URL in css with the result of resolve. Data URLs
 // and fragment-only references are left alone.
 func rewriteCSS(css string, resolve func(ref string) string) string {
+	css = fontDisplay.ReplaceAllString(css, "${1}swap")
 	return cssURL.ReplaceAllStringFunc(css, func(match string) string {
 		groups := cssURL.FindStringSubmatch(match)
 		isImport := groups[4] != "" || groups[5] != "" || strings.HasPrefix(strings.ToLower(match), "@import")

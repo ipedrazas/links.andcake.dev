@@ -21,7 +21,11 @@ import (
 	"github.com/ipedrazas/links.andcake.dev/internal/config"
 	"github.com/ipedrazas/links.andcake.dev/internal/httpserver"
 	"github.com/ipedrazas/links.andcake.dev/internal/jobs"
+	"github.com/ipedrazas/links.andcake.dev/internal/objectstore"
+	"github.com/ipedrazas/links.andcake.dev/internal/reviews"
+	"github.com/ipedrazas/links.andcake.dev/internal/snaptoken"
 	"github.com/ipedrazas/links.andcake.dev/internal/store"
+	"github.com/ipedrazas/links.andcake.dev/internal/store/dbgen"
 )
 
 func main() {
@@ -44,7 +48,7 @@ func serve(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	cfg, err := config.Load()
+	cfg, err := config.Load("database", "server", "objectstore")
 	if err != nil {
 		return err
 	}
@@ -54,29 +58,59 @@ func serve(logger *slog.Logger) error {
 	}
 	defer pool.Close()
 
-	queue, err := jobs.NewInsertClient(pool, logger)
+	queue, err := jobs.NewQueue(pool, logger)
 	if err != nil {
-		return fmt.Errorf("create queue client: %w", err)
+		return fmt.Errorf("create job queue: %w", err)
 	}
-	// Placeholder until the first real job (page capture) exists: one ping per
-	// start shows in the worker's log that the queue is wired end to end.
-	if _, err := queue.Insert(ctx, jobs.PingArgs{}, nil); err != nil {
-		return fmt.Errorf("enqueue ping job: %w", err)
-	}
-
-	handler, err := httpserver.New(pool, logger)
+	tokens, err := snaptoken.NewSigner(cfg.SnapshotTokenKey)
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{
-		Addr:              cfg.ListenAddr,
-		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
+	objects := objectstore.New(cfg.ObjectStore)
+	if cfg.CreateBucket {
+		if err := objects.EnsureBucket(ctx); err != nil {
+			return err
+		}
+	}
+	// There is no sign-in yet: one stand-in user owns every review. Do not
+	// expose the server to the internet in this state.
+	owner, err := reviews.DevUser(ctx, pool)
+	if err != nil {
+		return err
 	}
 
-	serveErr := make(chan error, 1)
-	go func() { serveErr <- srv.ListenAndServe() }()
-	logger.Info("server started", "addr", cfg.ListenAddr)
+	app := &httpserver.App{
+		DB:             pool,
+		Reviews:        reviews.NewService(pool, queue),
+		Tokens:         tokens,
+		SnapshotOrigin: cfg.SnapshotOrigin,
+		OwnerID:        owner,
+		Logger:         logger,
+	}
+	appHandler, err := app.Handler()
+	if err != nil {
+		return err
+	}
+	snapshots := &httpserver.Snapshots{
+		Queries:        dbgen.New(pool),
+		Store:          objects,
+		Tokens:         tokens,
+		AppOrigin:      cfg.AppOrigin,
+		SnapshotOrigin: cfg.SnapshotOrigin,
+		Logger:         logger,
+	}
+
+	// Two listeners, one per origin. Snapshots must never be reachable on
+	// the app's origin, so they get their own port and their own handler.
+	servers := []*http.Server{
+		{Addr: cfg.ListenAddr, Handler: appHandler, ReadHeaderTimeout: 10 * time.Second},
+		{Addr: cfg.SnapshotListenAddr, Handler: snapshots.Handler(), ReadHeaderTimeout: 10 * time.Second},
+	}
+	serveErr := make(chan error, len(servers))
+	for _, srv := range servers {
+		go func() { serveErr <- srv.ListenAndServe() }()
+	}
+	logger.Info("server started", "app_addr", cfg.ListenAddr, "snapshot_addr", cfg.SnapshotListenAddr)
 
 	select {
 	case err := <-serveErr:
@@ -87,10 +121,13 @@ func serve(logger *slog.Logger) error {
 
 	stopCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := srv.Shutdown(stopCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return fmt.Errorf("shut down: %w", err)
+	var stopErr error
+	for _, srv := range servers {
+		if err := srv.Shutdown(stopCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			stopErr = errors.Join(stopErr, fmt.Errorf("shut down %s: %w", srv.Addr, err))
+		}
 	}
-	return nil
+	return stopErr
 }
 
 func checkHealth(*slog.Logger) error {

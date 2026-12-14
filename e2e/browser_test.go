@@ -1,0 +1,81 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/remote"
+)
+
+// openTab opens a tab in the test browser. That browser runs inside Docker,
+// so it is given addresses by service name.
+func openTab(t *testing.T) context.Context {
+	t.Helper()
+	alloc, cancelAlloc := remote.NewAllocator(context.Background(), env(t, "BROWSER_URL"))
+	t.Cleanup(cancelAlloc)
+	tab, cancelTab := chromedp.NewContext(alloc)
+	t.Cleanup(cancelTab)
+	ctx, cancel := context.WithTimeout(tab, 90*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// waitFor polls a JavaScript condition in the page until it is true.
+func waitFor(t *testing.T, ctx context.Context, what, condition string) {
+	t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	for time.Now().Before(deadline) {
+		// The page reloads itself when the capture finishes, so a failed
+		// evaluation just means "ask again".
+		if ok, err := chromedp.Run(ctx, chromedp.Evaluate[bool](condition)); err == nil && ok {
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	html, _ := chromedp.Run(ctx, chromedp.Evaluate[string]("document.documentElement.outerHTML"))
+	t.Fatalf("timed out waiting for %s. Page:\n%s", what, html)
+}
+
+// A person submits a URL, watches the capture finish and sees the page. This
+// is the only test that proves the pieces work together in a browser: the
+// sandboxed frame, the content security policies of both origins, our script
+// running inside the frame and its messages reaching the review screen.
+func TestReviewScreenInABrowser(t *testing.T) {
+	reviewID := createReview(t, fixtureURL)
+	ctx := openTab(t)
+
+	// Open the review straight away, while the capture is still running.
+	if err := chromedp.Do(ctx, chromedp.Navigate(appOriginInDocker+"/reviews/"+reviewID)); err != nil {
+		t.Fatalf("open review: %v", err)
+	}
+
+	waitFor(t, ctx, "the page to show the snapshot once captured",
+		`document.querySelector("iframe#snapshot") !== null`)
+
+	// The fixture page is over 3000px tall. The frame starts at the height of
+	// the window and only grows when our script, running inside the sandbox,
+	// reports the page's real height.
+	waitFor(t, ctx, "the frame to be sized by the script inside it",
+		`(() => {
+			const frame = document.querySelector("iframe#snapshot");
+			return frame.dataset.sized === "true" && frame.getBoundingClientRect().height > 3000;
+		})()`)
+
+	check := func(what, expression string) {
+		t.Helper()
+		ok, err := chromedp.Run(ctx, chromedp.Evaluate[bool](expression))
+		if err != nil || !ok {
+			t.Errorf("%s: got %v (%v)", what, ok, err)
+		}
+	}
+	check("the frame's document is out of the review screen's reach",
+		`document.querySelector("iframe#snapshot").contentDocument === null`)
+	check("the header names the captured page",
+		`document.querySelector("header h1").textContent.trim().length > 0`)
+	check("the header links to the original",
+		`document.querySelector("header a").href === "http://fixture.test/"`)
+}

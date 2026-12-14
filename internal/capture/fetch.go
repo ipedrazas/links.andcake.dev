@@ -5,8 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
-	"io"
 	"mime"
 	"net/http"
 	"net/url"
@@ -14,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 )
 
 // Limits on what one snapshot may hold.
@@ -23,7 +20,6 @@ const (
 	maxSnapshotBytes = 20 << 20
 	maxAssets        = 500
 	maxImportDepth   = 5
-	fetchTimeout     = 15 * time.Second
 	fetchConcurrency = 8
 )
 
@@ -42,17 +38,26 @@ type Failure struct {
 	Reason string `json:"reason"`
 }
 
+// downloader fetches one URL and returns its body and content type.
+type downloader func(ctx context.Context, url string) (data []byte, contentType string, err error)
+
+// ErrTooLarge is returned when a page needs more assets, or more bytes, than
+// one snapshot may hold.
+var ErrTooLarge = errors.New("the page is too large to capture")
+
 // fetcher downloads assets once each and stores them by content hash.
 type fetcher struct {
-	client    *http.Client
-	userAgent string
+	download  downloader
 	slots     chan struct{}
+	maxAssets int
+	maxBytes  int
 
 	mu       sync.Mutex
 	byURL    map[string]*fetchEntry
 	assets   map[string]*Asset
 	failures []Failure
 	bytes    int
+	tooLarge bool
 }
 
 type fetchEntry struct {
@@ -60,13 +65,11 @@ type fetchEntry struct {
 	name string
 }
 
-func newFetcher(client *http.Client, userAgent string) *fetcher {
-	if client == nil {
-		client = &http.Client{Timeout: fetchTimeout}
-	}
+func newFetcher(download downloader) *fetcher {
 	return &fetcher{
-		client:    client,
-		userAgent: userAgent,
+		download:  download,
+		maxAssets: maxAssets,
+		maxBytes:  maxSnapshotBytes,
 		slots:     make(chan struct{}, fetchConcurrency),
 		byURL:     map[string]*fetchEntry{},
 		assets:    map[string]*Asset{},
@@ -76,7 +79,7 @@ func newFetcher(client *http.Client, userAgent string) *fetcher {
 // get captures the resource at rawURL and returns its asset name, or "" if it
 // could not be captured. chain lists the stylesheets currently being
 // processed, to stop import loops.
-func (f *fetcher) get(ctx context.Context, rawURL, referer string, chain []string) string {
+func (f *fetcher) get(ctx context.Context, rawURL string, chain []string) string {
 	f.mu.Lock()
 	if entry, ok := f.byURL[rawURL]; ok {
 		f.mu.Unlock()
@@ -95,7 +98,7 @@ func (f *fetcher) get(ctx context.Context, rawURL, referer string, chain []strin
 	f.mu.Unlock()
 	defer close(entry.done)
 
-	asset, err := f.download(ctx, rawURL, referer, chain)
+	asset, err := f.capture(ctx, rawURL, chain)
 	if err != nil {
 		f.mu.Lock()
 		f.failures = append(f.failures, Failure{URL: rawURL, Reason: err.Error()})
@@ -106,24 +109,35 @@ func (f *fetcher) get(ctx context.Context, rawURL, referer string, chain []strin
 	return asset.Name
 }
 
-func (f *fetcher) download(ctx context.Context, rawURL, referer string, chain []string) (*Asset, error) {
+func (f *fetcher) capture(ctx context.Context, rawURL string, chain []string) (*Asset, error) {
 	parsed, err := url.Parse(rawURL)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 		return nil, errors.New("not an http(s) URL")
 	}
 
 	f.mu.Lock()
-	full := len(f.assets) >= maxAssets || f.bytes >= maxSnapshotBytes
+	if len(f.assets) >= f.maxAssets || f.bytes >= f.maxBytes {
+		f.tooLarge = true
+	}
+	full := f.tooLarge
 	f.mu.Unlock()
 	if full {
-		return nil, errors.New("snapshot limit reached")
+		return nil, ErrTooLarge
 	}
 
 	f.slots <- struct{}{}
-	data, contentType, err := f.request(ctx, rawURL, referer)
+	data, contentType, err := f.download(ctx, rawURL)
 	<-f.slots
 	if err != nil {
 		return nil, err
+	}
+	if len(data) > maxAssetBytes {
+		return nil, errors.New("asset too large")
+	}
+	if parsed, _, err := mime.ParseMediaType(contentType); err == nil {
+		contentType = parsed
+	} else {
+		contentType = http.DetectContentType(data)
 	}
 
 	if isCSS(contentType, parsed.Path) {
@@ -138,7 +152,7 @@ func (f *fetcher) download(ctx context.Context, rawURL, referer string, chain []
 				return blankURL
 			}
 			// Assets sit side by side, so a stylesheet refers to others by name.
-			if name := f.get(ctx, abs.String(), rawURL, inner); name != "" {
+			if name := f.get(ctx, abs.String(), inner); name != "" {
 				return name
 			}
 			return blankURL
@@ -158,50 +172,14 @@ func (f *fetcher) download(ctx context.Context, rawURL, referer string, chain []
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, exists := f.assets[asset.Name]; !exists {
-		if f.bytes+asset.Size > maxSnapshotBytes {
-			return nil, errors.New("snapshot size limit reached")
+		if f.bytes+asset.Size > f.maxBytes {
+			f.tooLarge = true
+			return nil, ErrTooLarge
 		}
 		f.assets[asset.Name] = asset
 		f.bytes += asset.Size
 	}
 	return asset, nil
-}
-
-func (f *fetcher) request(ctx context.Context, rawURL, referer string) ([]byte, string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, "", err
-	}
-	if f.userAgent != "" {
-		req.Header.Set("User-Agent", f.userAgent)
-	}
-	req.Header.Set("Accept", "*/*")
-	if referer != "" {
-		req.Header.Set("Referer", referer)
-	}
-
-	resp, err := f.client.Do(req)
-	if err != nil {
-		return nil, "", err
-	}
-	defer resp.Body.Close() //nolint:errcheck // read errors are reported below
-	if resp.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("status %d", resp.StatusCode)
-	}
-
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAssetBytes+1))
-	if err != nil {
-		return nil, "", err
-	}
-	if len(data) > maxAssetBytes {
-		return nil, "", errors.New("asset too large")
-	}
-
-	contentType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if err != nil {
-		contentType = http.DetectContentType(data)
-	}
-	return data, contentType, nil
 }
 
 func isCSS(contentType, urlPath string) bool {

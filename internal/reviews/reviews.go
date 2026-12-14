@@ -1,0 +1,114 @@
+// Package reviews holds the core behaviour of the app: creating a review
+// from a URL and turning its page into a stored snapshot.
+package reviews
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/ipedrazas/links.andcake.dev/internal/netguard"
+	"github.com/ipedrazas/links.andcake.dev/internal/store/dbgen"
+)
+
+// ErrNotFound is returned when a review or snapshot does not exist.
+var ErrNotFound = errors.New("not found")
+
+// InvalidURLError explains, in words fit to show a person, why a URL cannot
+// be captured.
+type InvalidURLError struct{ Reason string }
+
+func (e *InvalidURLError) Error() string { return e.Reason }
+
+// CaptureEnqueuer schedules the capture of a snapshot as part of a database
+// transaction, so a review never exists without its capture job.
+type CaptureEnqueuer interface {
+	EnqueueCapture(ctx context.Context, tx pgx.Tx, snapshotID uuid.UUID) error
+}
+
+// Service creates and reads reviews.
+type Service struct {
+	pool    *pgxpool.Pool
+	queries *dbgen.Queries
+	queue   CaptureEnqueuer
+}
+
+// NewService returns a review service.
+func NewService(pool *pgxpool.Pool, queue CaptureEnqueuer) *Service {
+	return &Service{pool: pool, queries: dbgen.New(pool), queue: queue}
+}
+
+// Review is a review together with the snapshot it currently shows.
+type Review struct {
+	dbgen.Review
+	Snapshot dbgen.Snapshot
+}
+
+// Create starts a review of the page at rawURL and schedules its capture.
+func (s *Service) Create(ctx context.Context, ownerID uuid.UUID, rawURL string) (*Review, error) {
+	pageURL, err := netguard.CheckURL(rawURL)
+	if err != nil {
+		return nil, &InvalidURLError{Reason: err.Error()}
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	queries := s.queries.WithTx(tx)
+
+	review, err := queries.CreateReview(ctx, dbgen.CreateReviewParams{OwnerID: ownerID, SourceUrl: pageURL.String()})
+	if err != nil {
+		return nil, fmt.Errorf("create review: %w", err)
+	}
+	snapshot, err := queries.CreateSnapshot(ctx, review.ID)
+	if err != nil {
+		return nil, fmt.Errorf("create snapshot: %w", err)
+	}
+	if err := queries.SetReviewCurrentSnapshot(ctx, dbgen.SetReviewCurrentSnapshotParams{ID: review.ID, CurrentSnapshotID: &snapshot.ID}); err != nil {
+		return nil, fmt.Errorf("set current snapshot: %w", err)
+	}
+	review.CurrentSnapshotID = &snapshot.ID
+	if err := s.queue.EnqueueCapture(ctx, tx, snapshot.ID); err != nil {
+		return nil, fmt.Errorf("enqueue capture: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit: %w", err)
+	}
+	return &Review{Review: review, Snapshot: snapshot}, nil
+}
+
+// Get returns a review and its current snapshot.
+func (s *Service) Get(ctx context.Context, id uuid.UUID) (*Review, error) {
+	review, err := s.queries.GetReview(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get review: %w", err)
+	}
+	if review.CurrentSnapshotID == nil {
+		return nil, ErrNotFound
+	}
+	snapshot, err := s.queries.GetSnapshot(ctx, *review.CurrentSnapshotID)
+	if err != nil {
+		return nil, fmt.Errorf("get snapshot: %w", err)
+	}
+	return &Review{Review: review, Snapshot: snapshot}, nil
+}
+
+// DevUser returns the single stand-in user that owns every review until
+// sign-in exists (phase 8 of the plan removes this).
+func DevUser(ctx context.Context, pool *pgxpool.Pool) (uuid.UUID, error) {
+	name := "Developer"
+	user, err := dbgen.New(pool).UpsertUser(ctx, dbgen.UpsertUserParams{Email: "dev@localhost", DisplayName: &name})
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("create development user: %w", err)
+	}
+	return user.ID, nil
+}

@@ -40,6 +40,7 @@ App origin:
 | `POST /reviews/{id}/accept` | Owner accepts the preview |
 | `DELETE /reviews/{id}` | Owner deletes the review |
 | `POST /reviews/{id}/members`, `DELETE /reviews/{id}/members/{userId}` | Invite and remove people |
+| `GET /api/reviews/{id}/snapshot` | Status of the current snapshot, polled while it is being captured |
 | `GET /api/reviews/{id}/threads` | Threads and comments for the current snapshot |
 | `POST /api/reviews/{id}/threads` | New thread (selector plus first comment) |
 | `POST /api/threads/{id}/comments` | Reply |
@@ -101,6 +102,7 @@ Safety rules that apply from the first capture:
 
 - **Private addresses**: Chrome runs on an isolated Docker network whose only way out is a filtering forward proxy we write in Go. The proxy resolves each host and refuses loopback, private, link-local and metadata addresses, checking the address it actually connects to. The Go asset fetcher uses the same dialer.
 - **Limits**: 20 MB per snapshot, a per-asset cap, a cap on the number of assets, and a wall-clock limit per capture.
+- **Sites that block capture**: some sites refuse server-side capture (Medium did in the spike). This is accepted for now: the capture fails with a clear reason. When the client is built, it can fetch and save the page from the owner's own browser, which removes the problem (decided 14 December 2026).
 
 ### Anchoring
 

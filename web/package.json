@@ -3,8 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild src/review.ts --bundle --format=esm --target=es2022 --minify --sourcemap --outdir=../internal/web/static/dist",
-    "typecheck": "tsc --noEmit"
+    "build": "npm run build:review && npm run build:agent",
+    "typecheck": "tsc --noEmit",
+    "build:review": "esbuild src/review.ts --bundle --format=esm --target=es2022 --minify --sourcemap --outdir=../internal/web/static/dist",
+    "build:agent": "esbuild src/agent.ts --bundle --format=iife --target=es2022 --minify --outdir=../internal/web/static/dist"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",
