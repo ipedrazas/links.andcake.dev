@@ -8,7 +8,7 @@
   <header class="review-header">
     <h1>{{.Title}}</h1>
     <p class="source">
-      {{if .FrameURL}}Snapshot of{{else}}Review of{{end}}
+      {{if .Live}}Snapshot of{{else if .FrameURL}}Preview of{{else}}Review of{{end}}
       <a href="{{.SourceURL}}" target="_blank" rel="noopener noreferrer">{{.SourceURL}}</a>
       {{if not .CapturedAt.IsZero}}
         · captured <time datetime="{{.CapturedAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.CapturedAt.Format "2 Jan 2006, 15:04 MST"}}</time>
@@ -16,7 +16,22 @@
     </p>
   </header>
 
-  <main id="review" data-review-id="{{.ID}}" data-status="{{.Status}}">
+  {{if and .FrameURL (not .Live)}}
+    <section class="preview-bar" aria-label="Preview">
+      <p><strong>Does this look right?</strong> Nobody else can see the page or comment on it until you accept it.</p>
+      <div class="actions">
+        <form method="post" action="/reviews/{{.ID}}/accept">
+          <input type="hidden" name="snapshot" value="{{.SnapshotID}}">
+          <button id="accept">Accept</button>
+        </form>
+        <form method="post" action="/reviews/{{.ID}}/snapshots">
+          <button id="retry" class="secondary">Capture again</button>
+        </form>
+      </div>
+    </section>
+  {{end}}
+
+  <main id="review" data-review-id="{{.ID}}" data-status="{{.Status}}" data-live="{{.Live}}">
     {{if .FrameURL}}
       <iframe id="snapshot" class="snapshot" title="Snapshot of the page"
               sandbox="allow-scripts" referrerpolicy="no-referrer" src="{{.FrameURL}}"></iframe>
@@ -24,7 +39,14 @@
       <section class="notice failed" role="alert">
         <h2>The page could not be captured</h2>
         <p>{{.Error}}</p>
-        <p><a href="/">Try another address</a></p>
+        <div class="actions">
+          {{if .CanRetry}}
+            <form method="post" action="/reviews/{{.ID}}/snapshots">
+              <button id="retry">Try again</button>
+            </form>
+          {{end}}
+          <a href="/">Try another address</a>
+        </div>
       </section>
     {{else}}
       <section class="notice" role="status">

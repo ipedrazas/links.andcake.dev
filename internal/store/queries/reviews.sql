@@ -7,6 +7,12 @@ RETURNING *;
 SELECT * FROM reviews
 WHERE id = $1;
 
+-- name: GetReviewForUpdate :one
+-- Locks the review, so two requests cannot change its snapshot at once.
+SELECT * FROM reviews
+WHERE id = $1
+FOR UPDATE;
+
 -- name: SetReviewCurrentSnapshot :exec
 UPDATE reviews
 SET current_snapshot_id = $2
@@ -48,6 +54,22 @@ WHERE id = $1 AND status = 'capturing';
 UPDATE snapshots
 SET status = 'failed', error = $2
 WHERE id = $1 AND status IN ('pending', 'capturing');
+
+-- name: AcceptSnapshot :execrows
+UPDATE snapshots
+SET accepted_at = now()
+WHERE id = $1 AND status = 'ready' AND accepted_at IS NULL;
+
+-- name: AcceptanceStats :one
+-- The first success metric: of the reviews whose capture finished one way or
+-- the other, how many had their first snapshot accepted, with no retry.
+SELECT
+    count(*) FILTER (WHERE first.status IN ('ready', 'failed'))::bigint AS reviews_captured,
+    count(*) FILTER (WHERE accepted.id IS NOT NULL)::bigint AS reviews_accepted,
+    count(*) FILTER (WHERE first.accepted_at IS NOT NULL)::bigint AS accepted_without_retry
+FROM reviews r
+JOIN snapshots first ON first.review_id = r.id AND first.version = 1
+LEFT JOIN snapshots accepted ON accepted.review_id = r.id AND accepted.accepted_at IS NOT NULL;
 
 -- name: UpsertAsset :exec
 INSERT INTO assets (hash, content_type, byte_size, storage_key)
