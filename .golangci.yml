@@ -16,6 +16,13 @@ linters:
     - sqlclosecheck
     - unconvert
 
+  exclusions:
+    rules:
+      # The capture tool reads and writes paths given by the person running it.
+      - path: cmd/capture/
+        linters: [gosec]
+        text: "G703|G304"
+
 formatters:
   enable:
     - gofmt

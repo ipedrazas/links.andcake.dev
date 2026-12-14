@@ -50,6 +50,14 @@ tasks:
     cmds:
       - go run ./cmd/migrate
 
+  capture:
+    desc: Run the capture tool, e.g. `task capture -- snap -o out https://example.com/post`
+    env:
+      CHROME_URL: 'ws://127.0.0.1:{{.CHROME_PORT | default "9222"}}'
+    cmds:
+      - docker compose up --detach --wait chrome
+      - go run ./cmd/capture {{.CLI_ARGS}}
+
   generate:
     desc: Regenerate sqlc code and build the frontend bundles
     cmds:
@@ -104,7 +112,9 @@ tasks:
   test:integration:
     desc: Run unit and integration tests (needs Docker for Testcontainers)
     cmds:
-      - go test -race -tags=integration ./...
+      # -p 1: packages start containers; starting them at once races on the
+      # shared Testcontainers cleanup container.
+      - go test -race -p 1 -tags=integration ./...
 
   test:e2e:
     desc: Start the stack and run end-to-end tests against it
