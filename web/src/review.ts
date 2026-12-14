@@ -22,6 +22,7 @@ if (frame instanceof HTMLIFrameElement) {
       reviewId: root.dataset["reviewId"] ?? "",
       snapshotId: root.dataset["snapshotId"] ?? "",
       userId: root.dataset["userId"] ?? "",
+      ownerId: root.dataset["ownerId"] ?? "",
     });
   }
 }

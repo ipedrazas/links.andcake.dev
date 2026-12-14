@@ -167,6 +167,38 @@ func (q *Queries) GetThread(ctx context.Context, id uuid.UUID) (Thread, error) {
 	return i, err
 }
 
+const getThreadDetail = `-- name: GetThreadDetail :one
+SELECT t.id, t.snapshot_id, t.author_id, t.selector, t.status, t.resolved_by, t.resolved_at, t.created_at, r.display_name AS resolver_display_name, r.email AS resolver_email
+FROM threads t
+LEFT JOIN users r ON r.id = t.resolved_by
+WHERE t.id = $1
+`
+
+type GetThreadDetailRow struct {
+	Thread              Thread
+	ResolverDisplayName *string
+	ResolverEmail       *string
+}
+
+// One thread with whoever resolved it.
+func (q *Queries) GetThreadDetail(ctx context.Context, id uuid.UUID) (GetThreadDetailRow, error) {
+	row := q.db.QueryRow(ctx, getThreadDetail, id)
+	var i GetThreadDetailRow
+	err := row.Scan(
+		&i.Thread.ID,
+		&i.Thread.SnapshotID,
+		&i.Thread.AuthorID,
+		&i.Thread.Selector,
+		&i.Thread.Status,
+		&i.Thread.ResolvedBy,
+		&i.Thread.ResolvedAt,
+		&i.Thread.CreatedAt,
+		&i.ResolverDisplayName,
+		&i.ResolverEmail,
+	)
+	return i, err
+}
+
 const getThreadReview = `-- name: GetThreadReview :one
 SELECT s.review_id
 FROM threads t
@@ -313,29 +345,40 @@ func (q *Queries) ListThreadComments(ctx context.Context, threadID uuid.UUID) ([
 }
 
 const listThreads = `-- name: ListThreads :many
-SELECT id, snapshot_id, author_id, selector, status, resolved_by, resolved_at, created_at FROM threads
-WHERE snapshot_id = $1
-ORDER BY created_at, id
+SELECT t.id, t.snapshot_id, t.author_id, t.selector, t.status, t.resolved_by, t.resolved_at, t.created_at, r.display_name AS resolver_display_name, r.email AS resolver_email
+FROM threads t
+LEFT JOIN users r ON r.id = t.resolved_by
+WHERE t.snapshot_id = $1
+ORDER BY t.created_at, t.id
 `
 
-func (q *Queries) ListThreads(ctx context.Context, snapshotID uuid.UUID) ([]Thread, error) {
+type ListThreadsRow struct {
+	Thread              Thread
+	ResolverDisplayName *string
+	ResolverEmail       *string
+}
+
+// A snapshot's threads, oldest first, each with whoever resolved it.
+func (q *Queries) ListThreads(ctx context.Context, snapshotID uuid.UUID) ([]ListThreadsRow, error) {
 	rows, err := q.db.Query(ctx, listThreads, snapshotID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Thread
+	var items []ListThreadsRow
 	for rows.Next() {
-		var i Thread
+		var i ListThreadsRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.SnapshotID,
-			&i.AuthorID,
-			&i.Selector,
-			&i.Status,
-			&i.ResolvedBy,
-			&i.ResolvedAt,
-			&i.CreatedAt,
+			&i.Thread.ID,
+			&i.Thread.SnapshotID,
+			&i.Thread.AuthorID,
+			&i.Thread.Selector,
+			&i.Thread.Status,
+			&i.Thread.ResolvedBy,
+			&i.Thread.ResolvedAt,
+			&i.Thread.CreatedAt,
+			&i.ResolverDisplayName,
+			&i.ResolverEmail,
 		); err != nil {
 			return nil, err
 		}
@@ -374,6 +417,33 @@ func (q *Queries) NextEventSeq(ctx context.Context, id uuid.UUID) (int64, error)
 	var event_seq int64
 	err := row.Scan(&event_seq)
 	return event_seq, err
+}
+
+const reopenThread = `-- name: ReopenThread :exec
+UPDATE threads
+SET status = 'open', resolved_by = NULL, resolved_at = NULL
+WHERE id = $1
+`
+
+func (q *Queries) ReopenThread(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, reopenThread, id)
+	return err
+}
+
+const resolveThread = `-- name: ResolveThread :exec
+UPDATE threads
+SET status = 'resolved', resolved_by = $2, resolved_at = now()
+WHERE id = $1
+`
+
+type ResolveThreadParams struct {
+	ID         uuid.UUID
+	ResolvedBy *uuid.UUID
+}
+
+func (q *Queries) ResolveThread(ctx context.Context, arg ResolveThreadParams) error {
+	_, err := q.db.Exec(ctx, resolveThread, arg.ID, arg.ResolvedBy)
+	return err
 }
 
 const updateCommentBody = `-- name: UpdateCommentBody :exec

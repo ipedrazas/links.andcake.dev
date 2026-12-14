@@ -47,6 +47,11 @@ deleted first comment leaves "This comment was deleted" in its place while
 the thread has replies; a thread with no comments left is removed, with its
 highlight.
 
+The person who started a thread and the owner of the review can resolve it,
+and reopen it. Resolved threads and their highlights are hidden; **Show
+resolved** in the panel brings them back, greyed, with who resolved each and
+when. A resolved thread takes no replies until it is reopened.
+
 Until sign-in exists the review header offers a switch between two stand-in
 users, Developer and Reviewer, so that "your own comments only" can be tried.
 

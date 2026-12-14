@@ -9,9 +9,29 @@ VALUES ($1, $2, $3)
 RETURNING *;
 
 -- name: ListThreads :many
-SELECT * FROM threads
-WHERE snapshot_id = $1
-ORDER BY created_at, id;
+-- A snapshot's threads, oldest first, each with whoever resolved it.
+SELECT sqlc.embed(t), r.display_name AS resolver_display_name, r.email AS resolver_email
+FROM threads t
+LEFT JOIN users r ON r.id = t.resolved_by
+WHERE t.snapshot_id = $1
+ORDER BY t.created_at, t.id;
+
+-- name: GetThreadDetail :one
+-- One thread with whoever resolved it.
+SELECT sqlc.embed(t), r.display_name AS resolver_display_name, r.email AS resolver_email
+FROM threads t
+LEFT JOIN users r ON r.id = t.resolved_by
+WHERE t.id = $1;
+
+-- name: ResolveThread :exec
+UPDATE threads
+SET status = 'resolved', resolved_by = $2, resolved_at = now()
+WHERE id = $1;
+
+-- name: ReopenThread :exec
+UPDATE threads
+SET status = 'open', resolved_by = NULL, resolved_at = NULL
+WHERE id = $1;
 
 -- name: ListComments :many
 -- Every comment on a snapshot's threads, oldest first, with its author.

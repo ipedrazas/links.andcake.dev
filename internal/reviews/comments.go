@@ -2,7 +2,6 @@ package reviews
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -13,8 +12,18 @@ import (
 )
 
 // ErrForbidden is returned when a person asks for a change that is not
-// theirs to make, such as editing someone else's comment.
+// theirs to make, such as editing someone else's comment. The error is a
+// *ForbiddenError, which says why.
 var ErrForbidden = errors.New("not allowed")
+
+// ForbiddenError explains, in words fit to show a person, why a change is
+// not theirs to make. It matches ErrForbidden.
+type ForbiddenError struct{ Reason string }
+
+func (e *ForbiddenError) Error() string { return e.Reason }
+
+// Is makes errors.Is(err, ErrForbidden) true for a ForbiddenError.
+func (e *ForbiddenError) Is(target error) bool { return target == ErrForbidden }
 
 // Reply adds a comment to the end of a thread and returns the thread as it
 // now stands.
@@ -30,8 +39,12 @@ func (s *Service) Reply(ctx context.Context, threadID, authorID uuid.UUID, body 
 
 	var result *Thread
 	err = s.locked(ctx, reviewID, func(_ pgx.Tx, queries *dbgen.Queries, review *Review) error {
-		if _, err := openThread(ctx, queries, review, threadID); err != nil {
+		thread, err := openThread(ctx, queries, review, threadID)
+		if err != nil {
 			return err
+		}
+		if thread.Status == statusResolved {
+			return &InvalidInputError{Reason: "This thread is resolved. It has to be reopened before anyone can reply."}
 		}
 		comment, err := queries.CreateComment(ctx, dbgen.CreateCommentParams{ThreadID: threadID, AuthorID: authorID, Body: body})
 		if err != nil {
@@ -128,7 +141,7 @@ func (s *Service) changeComment(
 			return err
 		}
 		if comment.AuthorID != userID {
-			return ErrForbidden
+			return &ForbiddenError{Reason: "Only the person who wrote a comment can change it."}
 		}
 		if err := change(queries, reviewID, comment); err != nil {
 			return err
@@ -161,19 +174,19 @@ func openThread(ctx context.Context, queries *dbgen.Queries, review *Review, thr
 
 // loadThread reads one thread with its comments.
 func loadThread(ctx context.Context, queries *dbgen.Queries, threadID uuid.UUID) (*Thread, error) {
-	row, err := queries.GetThread(ctx, threadID)
+	row, err := queries.GetThreadDetail(ctx, threadID)
 	if err != nil {
 		return nil, notFoundOr(err, "get thread")
 	}
-	var target Target
-	if err := json.Unmarshal(row.Selector, &target); err != nil {
-		return nil, fmt.Errorf("thread %s: stored %w", row.ID, err)
+	made, err := threadFrom(row.Thread, row.ResolverDisplayName, row.ResolverEmail)
+	if err != nil {
+		return nil, err
 	}
+	thread := &made
 	rows, err := queries.ListThreadComments(ctx, threadID)
 	if err != nil {
 		return nil, fmt.Errorf("list comments: %w", err)
 	}
-	thread := &Thread{ID: row.ID, Target: target, Status: row.Status, CreatedAt: row.CreatedAt, Comments: make([]Comment, 0, len(rows))}
 	for i, row := range rows {
 		if comment, ok := commentFrom(row.Comment, row.AuthorDisplayName, row.AuthorEmail, i == 0); ok {
 			thread.Comments = append(thread.Comments, comment)

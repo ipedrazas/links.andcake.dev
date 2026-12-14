@@ -41,7 +41,7 @@ export type AgentMessage =
 
 /** From the review screen to the script in the frame. */
 export type HostMessage =
-  | { type: "threads"; threads: { id: string; target: Target }[] }
+  | { type: "threads"; threads: { id: string; target: Target; resolved: boolean }[] }
   | { type: "focus"; id: string | null }
   /** The passage a comment is being written about, shown while writing. */
   | { type: "draft"; target: Target | null };
