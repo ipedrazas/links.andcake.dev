@@ -12,6 +12,45 @@ import (
 	"github.com/google/uuid"
 )
 
+const acceptSnapshot = `-- name: AcceptSnapshot :execrows
+UPDATE snapshots
+SET accepted_at = now()
+WHERE id = $1 AND status = 'ready' AND accepted_at IS NULL
+`
+
+func (q *Queries) AcceptSnapshot(ctx context.Context, id uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, acceptSnapshot, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const acceptanceStats = `-- name: AcceptanceStats :one
+SELECT
+    count(*) FILTER (WHERE first.status IN ('ready', 'failed'))::bigint AS reviews_captured,
+    count(*) FILTER (WHERE accepted.id IS NOT NULL)::bigint AS reviews_accepted,
+    count(*) FILTER (WHERE first.accepted_at IS NOT NULL)::bigint AS accepted_without_retry
+FROM reviews r
+JOIN snapshots first ON first.review_id = r.id AND first.version = 1
+LEFT JOIN snapshots accepted ON accepted.review_id = r.id AND accepted.accepted_at IS NOT NULL
+`
+
+type AcceptanceStatsRow struct {
+	ReviewsCaptured      int64
+	ReviewsAccepted      int64
+	AcceptedWithoutRetry int64
+}
+
+// The first success metric: of the reviews whose capture finished one way or
+// the other, how many had their first snapshot accepted, with no retry.
+func (q *Queries) AcceptanceStats(ctx context.Context) (AcceptanceStatsRow, error) {
+	row := q.db.QueryRow(ctx, acceptanceStats)
+	var i AcceptanceStatsRow
+	err := row.Scan(&i.ReviewsCaptured, &i.ReviewsAccepted, &i.AcceptedWithoutRetry)
+	return i, err
+}
+
 const assetExists = `-- name: AssetExists :one
 SELECT EXISTS (SELECT 1 FROM assets WHERE hash = $1)
 `
@@ -86,6 +125,28 @@ WHERE id = $1
 
 func (q *Queries) GetReview(ctx context.Context, id uuid.UUID) (Review, error) {
 	row := q.db.QueryRow(ctx, getReview, id)
+	var i Review
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Title,
+		&i.SourceUrl,
+		&i.CurrentSnapshotID,
+		&i.DisabledAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getReviewForUpdate = `-- name: GetReviewForUpdate :one
+SELECT id, owner_id, title, source_url, current_snapshot_id, disabled_at, created_at FROM reviews
+WHERE id = $1
+FOR UPDATE
+`
+
+// Locks the review, so two requests cannot change its snapshot at once.
+func (q *Queries) GetReviewForUpdate(ctx context.Context, id uuid.UUID) (Review, error) {
+	row := q.db.QueryRow(ctx, getReviewForUpdate, id)
 	var i Review
 	err := row.Scan(
 		&i.ID,

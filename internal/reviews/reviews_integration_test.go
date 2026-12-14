@@ -344,3 +344,225 @@ func TestCaptureRecordsFailureEvenWhenCancelled(t *testing.T) {
 		t.Errorf("status = %q, want failed", loaded.Snapshot.Status)
 	}
 }
+
+func (f *fixture) get(t *testing.T, id uuid.UUID) *reviews.Review {
+	t.Helper()
+	review, err := f.service.Get(t.Context(), id)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	return review
+}
+
+func (f *fixture) capture(t *testing.T, review *reviews.Review) {
+	t.Helper()
+	if err := f.capturer.Run(t.Context(), f.get(t, review.ID).Snapshot.ID); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+}
+
+func TestAccept(t *testing.T) {
+	f := setup(t)
+
+	t.Run("a captured snapshot is a preview until accepted", func(t *testing.T) {
+		review := f.create(t)
+		f.capture(t, review)
+		preview := f.get(t, review.ID)
+		if preview.Live() || !preview.CanRetry() {
+			t.Fatalf("before accepting: live=%v canRetry=%v, want false, true", preview.Live(), preview.CanRetry())
+		}
+
+		if err := f.service.Accept(t.Context(), review.ID, preview.Snapshot.ID); err != nil {
+			t.Fatalf("Accept: %v", err)
+		}
+		live := f.get(t, review.ID)
+		if !live.Live() || live.CanRetry() {
+			t.Errorf("after accepting: live=%v canRetry=%v, want true, false", live.Live(), live.CanRetry())
+		}
+
+		// Accepting again changes nothing.
+		if err := f.service.Accept(t.Context(), review.ID, preview.Snapshot.ID); err != nil {
+			t.Errorf("second Accept: %v", err)
+		}
+		if again := f.get(t, review.ID); !again.Snapshot.AcceptedAt.Equal(*live.Snapshot.AcceptedAt) {
+			t.Error("accepting twice moved the acceptance time")
+		}
+
+		// And an accepted review cannot be thrown away by a retry.
+		if err := f.service.Retry(t.Context(), review.ID); !errors.Is(err, reviews.ErrConflict) {
+			t.Errorf("Retry after accept: %v, want ErrConflict", err)
+		}
+	})
+
+	t.Run("only a finished capture can be accepted", func(t *testing.T) {
+		review := f.create(t)
+		if err := f.service.Accept(t.Context(), review.ID, review.Snapshot.ID); !errors.Is(err, reviews.ErrConflict) {
+			t.Errorf("accepting a pending snapshot: %v, want ErrConflict", err)
+		}
+
+		failing := reviews.NewCapturer(f.pool, &fakeBrowser{err: capture.ErrTooLarge}, f.store, slog.New(slog.DiscardHandler))
+		_ = failing.Run(t.Context(), review.Snapshot.ID)
+		if err := f.service.Accept(t.Context(), review.ID, review.Snapshot.ID); !errors.Is(err, reviews.ErrConflict) {
+			t.Errorf("accepting a failed snapshot: %v, want ErrConflict", err)
+		}
+		if f.get(t, review.ID).Live() {
+			t.Error("the review went live")
+		}
+	})
+
+	t.Run("a snapshot that has been replaced cannot be accepted", func(t *testing.T) {
+		review := f.create(t)
+		f.capture(t, review)
+		if err := f.service.Retry(t.Context(), review.ID); err != nil {
+			t.Fatalf("Retry: %v", err)
+		}
+		f.capture(t, review)
+
+		if err := f.service.Accept(t.Context(), review.ID, review.Snapshot.ID); !errors.Is(err, reviews.ErrConflict) {
+			t.Errorf("accepting the old snapshot: %v, want ErrConflict", err)
+		}
+		other := f.create(t)
+		f.capture(t, other)
+		if err := f.service.Accept(t.Context(), review.ID, other.Snapshot.ID); !errors.Is(err, reviews.ErrConflict) {
+			t.Errorf("accepting another review's snapshot: %v, want ErrConflict", err)
+		}
+		if f.get(t, review.ID).Live() || f.get(t, other.ID).Live() {
+			t.Error("a review went live")
+		}
+	})
+
+	t.Run("unknown review", func(t *testing.T) {
+		if err := f.service.Accept(t.Context(), uuid.New(), uuid.New()); !errors.Is(err, reviews.ErrNotFound) {
+			t.Errorf("Accept: %v, want ErrNotFound", err)
+		}
+		if err := f.service.Retry(t.Context(), uuid.New()); !errors.Is(err, reviews.ErrNotFound) {
+			t.Errorf("Retry: %v, want ErrNotFound", err)
+		}
+	})
+}
+
+func TestRetry(t *testing.T) {
+	f := setup(t)
+
+	t.Run("a new snapshot replaces the old one, which is kept", func(t *testing.T) {
+		review := f.create(t)
+		f.capture(t, review)
+		jobs := f.pendingCaptureJobs(t)
+
+		if err := f.service.Retry(t.Context(), review.ID); err != nil {
+			t.Fatalf("Retry: %v", err)
+		}
+		retried := f.get(t, review.ID)
+		if retried.Snapshot.ID == review.Snapshot.ID || retried.Snapshot.Version != 2 || retried.Snapshot.Status != "pending" {
+			t.Errorf("current snapshot = %+v, want a new pending version 2", retried.Snapshot)
+		}
+		if got := f.pendingCaptureJobs(t); got != jobs+1 {
+			t.Errorf("capture jobs went from %d to %d, want one more", jobs, got)
+		}
+		old, err := f.queries.GetSnapshot(t.Context(), review.Snapshot.ID)
+		if err != nil || old.Status != "ready" || old.AcceptedAt != nil {
+			t.Errorf("old snapshot = %+v, %v; want kept, ready, not accepted", old, err)
+		}
+
+		// While the new capture runs, a second retry is turned away.
+		if err := f.service.Retry(t.Context(), review.ID); !errors.Is(err, reviews.ErrConflict) {
+			t.Errorf("Retry during a capture: %v, want ErrConflict", err)
+		}
+	})
+
+	t.Run("a failed capture can be retried", func(t *testing.T) {
+		review := f.create(t)
+		failing := reviews.NewCapturer(f.pool, &fakeBrowser{err: capture.ErrTooLarge}, f.store, slog.New(slog.DiscardHandler))
+		_ = failing.Run(t.Context(), review.Snapshot.ID)
+		if failed := f.get(t, review.ID); failed.Snapshot.Status != "failed" || !failed.CanRetry() {
+			t.Fatalf("failed review: status %q canRetry %v", failed.Snapshot.Status, failed.CanRetry())
+		}
+
+		if err := f.service.Retry(t.Context(), review.ID); err != nil {
+			t.Fatalf("Retry: %v", err)
+		}
+		f.capture(t, review)
+		if got := f.get(t, review.ID); got.Snapshot.Status != "ready" || got.Snapshot.Error != nil {
+			t.Errorf("after retry: %+v", got.Snapshot)
+		}
+	})
+
+	t.Run("simultaneous retries start one capture", func(t *testing.T) {
+		review := f.create(t)
+		f.capture(t, review)
+
+		var wg sync.WaitGroup
+		results := make([]error, 8)
+		for i := range results {
+			wg.Go(func() { results[i] = f.service.Retry(context.Background(), review.ID) })
+		}
+		wg.Wait()
+
+		succeeded := 0
+		for _, err := range results {
+			switch {
+			case err == nil:
+				succeeded++
+			case !errors.Is(err, reviews.ErrConflict):
+				t.Errorf("Retry: %v", err)
+			}
+		}
+		if succeeded != 1 || f.get(t, review.ID).Snapshot.Version != 2 {
+			t.Errorf("%d retries succeeded and the review is at version %d, want 1 and 2", succeeded, f.get(t, review.ID).Snapshot.Version)
+		}
+	})
+}
+
+// The first success metric of the PRD is the share of captures accepted
+// without a retry. A fresh database per test makes the counts exact.
+func TestAcceptanceStats(t *testing.T) {
+	f := setup(t)
+	failing := reviews.NewCapturer(f.pool, &fakeBrowser{err: capture.ErrTooLarge}, f.store, slog.New(slog.DiscardHandler))
+	accept := func(review *reviews.Review) {
+		t.Helper()
+		if err := f.service.Accept(t.Context(), review.ID, f.get(t, review.ID).Snapshot.ID); err != nil {
+			t.Fatalf("Accept: %v", err)
+		}
+	}
+	retry := func(review *reviews.Review) {
+		t.Helper()
+		if err := f.service.Retry(t.Context(), review.ID); err != nil {
+			t.Fatalf("Retry: %v", err)
+		}
+	}
+
+	// 1. Accepted first time.
+	first := f.create(t)
+	f.capture(t, first)
+	accept(first)
+
+	// 2. Accepted after a retry.
+	second := f.create(t)
+	f.capture(t, second)
+	retry(second)
+	f.capture(t, second)
+	accept(second)
+
+	// 3. Failed, then retried and accepted.
+	third := f.create(t)
+	_ = failing.Run(t.Context(), third.Snapshot.ID)
+	retry(third)
+	f.capture(t, third)
+	accept(third)
+
+	// 4. Captured but never accepted.
+	fourth := f.create(t)
+	f.capture(t, fourth)
+
+	// 5. Still waiting for its capture: not counted at all.
+	f.create(t)
+
+	stats, err := f.queries.AcceptanceStats(t.Context())
+	if err != nil {
+		t.Fatalf("AcceptanceStats: %v", err)
+	}
+	want := dbgen.AcceptanceStatsRow{ReviewsCaptured: 4, ReviewsAccepted: 3, AcceptedWithoutRetry: 1}
+	if stats != want {
+		t.Errorf("stats = %+v, want %+v", stats, want)
+	}
+}

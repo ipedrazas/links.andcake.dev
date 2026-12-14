@@ -18,6 +18,11 @@ import (
 // ErrNotFound is returned when a review or snapshot does not exist.
 var ErrNotFound = errors.New("not found")
 
+// ErrConflict is returned when a review is not in a state that allows the
+// requested change, for example accepting a snapshot that has since been
+// replaced.
+var ErrConflict = errors.New("the review has changed")
+
 // InvalidURLError explains, in words fit to show a person, why a URL cannot
 // be captured.
 type InvalidURLError struct{ Reason string }
@@ -46,6 +51,17 @@ func NewService(pool *pgxpool.Pool, queue CaptureEnqueuer) *Service {
 type Review struct {
 	dbgen.Review
 	Snapshot dbgen.Snapshot
+}
+
+// Live reports whether the review is open for comments, which it is once its
+// owner has accepted a snapshot. Until then only the owner sees a preview.
+func (r *Review) Live() bool { return r.Snapshot.AcceptedAt != nil }
+
+// CanRetry reports whether the owner may ask for a fresh capture: the last
+// one has finished, well or badly, and has not been accepted.
+func (r *Review) CanRetry() bool {
+	finished := r.Snapshot.Status == "ready" || r.Snapshot.Status == "failed"
+	return finished && !r.Live()
 }
 
 // Create starts a review of the page at rawURL and schedules its capture.
@@ -100,6 +116,66 @@ func (s *Service) Get(ctx context.Context, id uuid.UUID) (*Review, error) {
 		return nil, fmt.Errorf("get snapshot: %w", err)
 	}
 	return &Review{Review: review, Snapshot: snapshot}, nil
+}
+
+// locked runs fn in a transaction that holds a lock on the review, so that
+// accepting and retrying cannot interleave.
+func (s *Service) locked(ctx context.Context, reviewID uuid.UUID, fn func(tx pgx.Tx, queries *dbgen.Queries, review *Review) error) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		queries := s.queries.WithTx(tx)
+		row, err := queries.GetReviewForUpdate(ctx, reviewID)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && row.CurrentSnapshotID == nil) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("lock review: %w", err)
+		}
+		snapshot, err := queries.GetSnapshot(ctx, *row.CurrentSnapshotID)
+		if err != nil {
+			return fmt.Errorf("get snapshot: %w", err)
+		}
+		return fn(tx, queries, &Review{Review: row, Snapshot: snapshot})
+	})
+}
+
+// Accept makes the review live with the given snapshot, which must be the
+// one the review currently shows: the owner accepts what they were looking
+// at, not whatever has replaced it since. Accepting twice is harmless.
+func (s *Service) Accept(ctx context.Context, reviewID, snapshotID uuid.UUID) error {
+	return s.locked(ctx, reviewID, func(_ pgx.Tx, queries *dbgen.Queries, review *Review) error {
+		if review.Snapshot.ID != snapshotID || review.Snapshot.Status != "ready" {
+			return ErrConflict
+		}
+		if review.Live() {
+			return nil
+		}
+		if _, err := queries.AcceptSnapshot(ctx, snapshotID); err != nil {
+			return fmt.Errorf("accept snapshot: %w", err)
+		}
+		return nil
+	})
+}
+
+// Retry sets aside the review's current snapshot, whether it failed or the
+// owner did not like it, and schedules a fresh capture. The old snapshot is
+// kept for the acceptance-rate metric but is no longer shown.
+func (s *Service) Retry(ctx context.Context, reviewID uuid.UUID) error {
+	return s.locked(ctx, reviewID, func(tx pgx.Tx, queries *dbgen.Queries, review *Review) error {
+		if !review.CanRetry() {
+			return ErrConflict
+		}
+		snapshot, err := queries.CreateSnapshot(ctx, reviewID)
+		if err != nil {
+			return fmt.Errorf("create snapshot: %w", err)
+		}
+		if err := queries.SetReviewCurrentSnapshot(ctx, dbgen.SetReviewCurrentSnapshotParams{ID: reviewID, CurrentSnapshotID: &snapshot.ID}); err != nil {
+			return fmt.Errorf("set current snapshot: %w", err)
+		}
+		if err := s.queue.EnqueueCapture(ctx, tx, snapshot.ID); err != nil {
+			return fmt.Errorf("enqueue capture: %w", err)
+		}
+		return nil
+	})
 }
 
 // DevUser returns the single stand-in user that owns every review until

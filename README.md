@@ -22,7 +22,8 @@ task down    # stop it (task down -- --volumes also deletes its data)
 ```
 
 The app is then at <http://localhost:8080>. Paste the address of a public
-page to create a review. Snapshots are served from a second origin,
+page to create a review. When the capture finishes you get a preview: accept
+it, or capture again. Snapshots are served from a second origin,
 <http://localhost:8081>, and caught email is at <http://localhost:8025>.
 
 After changing code, run `task up` again to rebuild.

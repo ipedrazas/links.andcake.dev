@@ -107,3 +107,28 @@ button {
 
 .notice h2 { margin: 0 0 0.5rem; font-size: 1.25rem; }
 .notice.failed h2 { color: var(--error); }
+
+button.secondary {
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--line);
+}
+
+.actions { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+.actions form { margin: 0; }
+
+.preview-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 0.6rem 1.25rem;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+
+.preview-bar p { margin: 0; }

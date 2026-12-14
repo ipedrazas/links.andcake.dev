@@ -78,4 +78,28 @@ func TestReviewScreenInABrowser(t *testing.T) {
 		`document.querySelector("header h1").textContent.trim().length > 0`)
 	check("the header links to the original",
 		`document.querySelector("header a").href === "http://fixture.test/"`)
+
+	// The owner is not happy with the preview and captures again. The page
+	// goes back to waiting and then shows the new preview by itself.
+	click := func(id string) {
+		t.Helper()
+		if _, err := chromedp.Run(ctx, chromedp.Evaluate[bool](`(() => { document.getElementById("`+id+`").click(); return true; })()`)); err != nil {
+			t.Fatalf("click %s: %v", id, err)
+		}
+	}
+	snapshotOnShow := `document.querySelector('input[name="snapshot"]')?.value`
+	first, err := chromedp.Run(ctx, chromedp.Evaluate[string](snapshotOnShow))
+	if err != nil || first == "" {
+		t.Fatalf("no snapshot in the preview: %q %v", first, err)
+	}
+	click("retry")
+	waitFor(t, ctx, "a new preview after capturing again",
+		`(() => { const v = `+snapshotOnShow+`; return typeof v === "string" && v !== "`+first+`"; })()`)
+
+	// Accepting makes the review live: the preview bar goes, the page stays.
+	click("accept")
+	waitFor(t, ctx, "the review to go live",
+		`document.getElementById("review")?.dataset.live === "true" &&
+		 document.getElementById("accept") === null &&
+		 document.querySelector("iframe#snapshot")?.dataset.sized === "true"`)
 }

@@ -33,6 +33,8 @@ type Pinger interface {
 type ReviewService interface {
 	Create(ctx context.Context, ownerID uuid.UUID, rawURL string) (*reviews.Review, error)
 	Get(ctx context.Context, id uuid.UUID) (*reviews.Review, error)
+	Accept(ctx context.Context, reviewID, snapshotID uuid.UUID) error
+	Retry(ctx context.Context, reviewID uuid.UUID) error
 }
 
 // App holds what the app origin's handlers need.
@@ -67,8 +69,14 @@ func (a *App) Handler() (http.Handler, error) {
 	mux.HandleFunc("GET /{$}", a.index)
 	mux.HandleFunc("POST /reviews", a.createReview)
 	mux.HandleFunc("GET /reviews/{id}", a.showReview)
+	mux.HandleFunc("POST /reviews/{id}/accept", a.acceptSnapshot)
+	mux.HandleFunc("POST /reviews/{id}/snapshots", a.retryCapture)
 	mux.HandleFunc("GET /api/reviews/{id}/snapshot", a.snapshotStatus)
-	return a.securityHeaders(mux), nil
+
+	// Refuse state-changing requests that a browser says came from another
+	// site. Requests with no such signal (curl, tests) pass.
+	sameSite := http.NewCrossOriginProtection().Handler(mux)
+	return a.securityHeaders(sameSite), nil
 }
 
 // securityHeaders applies to every app response. The only frame the app may
@@ -134,6 +142,13 @@ type reviewPage struct {
 	CapturedAt time.Time
 	// FrameURL is set once the snapshot is ready to show.
 	FrameURL string
+	// SnapshotID names the snapshot on show, so that Accept accepts it and
+	// not one that has replaced it since.
+	SnapshotID string
+	// Live is true once the owner has accepted a snapshot. Until then the
+	// snapshot is a preview only the owner sees.
+	Live     bool
+	CanRetry bool
 }
 
 func (a *App) showReview(w http.ResponseWriter, r *http.Request) {
@@ -142,10 +157,13 @@ func (a *App) showReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := reviewPage{
-		ID:        review.ID.String(),
-		Title:     review.Title,
-		SourceURL: review.SourceUrl,
-		Status:    review.Snapshot.Status,
+		ID:         review.ID.String(),
+		Title:      review.Title,
+		SourceURL:  review.SourceUrl,
+		Status:     review.Snapshot.Status,
+		SnapshotID: review.Snapshot.ID.String(),
+		Live:       review.Live(),
+		CanRetry:   review.CanRetry(),
 	}
 	if page.Title == "" {
 		page.Title = review.SourceUrl
@@ -161,6 +179,46 @@ func (a *App) showReview(w http.ResponseWriter, r *http.Request) {
 		page.FrameURL = a.SnapshotOrigin + "/" + token + "/"
 	}
 	a.render(w, http.StatusOK, "review.html", page)
+}
+
+func (a *App) acceptSnapshot(w http.ResponseWriter, r *http.Request) {
+	reviewID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	snapshotID, err := uuid.Parse(r.PostFormValue("snapshot"))
+	if err != nil {
+		http.Error(w, "The form is missing the snapshot to accept.", http.StatusBadRequest)
+		return
+	}
+	a.changed(w, r, reviewID, a.Reviews.Accept(r.Context(), reviewID, snapshotID))
+}
+
+func (a *App) retryCapture(w http.ResponseWriter, r *http.Request) {
+	reviewID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	a.changed(w, r, reviewID, a.Reviews.Retry(r.Context(), reviewID))
+}
+
+// changed answers a request that tried to change a review. On success, and
+// also when the review had already moved on (a double click, a second tab),
+// the answer is the review page, which shows where things stand now.
+func (a *App) changed(w http.ResponseWriter, r *http.Request, reviewID uuid.UUID, err error) {
+	switch {
+	case err == nil, errors.Is(err, reviews.ErrConflict):
+		// A fixed local path plus an id that parsed as a UUID.
+		http.Redirect(w, r, "/reviews/"+reviewID.String(), http.StatusSeeOther) //nolint:gosec // not an open redirect, see above
+	case errors.Is(err, reviews.ErrNotFound):
+		http.NotFound(w, r)
+	default:
+		a.Logger.Error("change review", "error", err)
+		http.Error(w, "Something went wrong.", http.StatusInternalServerError)
+	}
 }
 
 func (a *App) snapshotStatus(w http.ResponseWriter, r *http.Request) {

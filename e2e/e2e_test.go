@@ -354,3 +354,128 @@ func TestUnknownReviewIsNotFound(t *testing.T) {
 		}
 	}
 }
+
+var snapshotField = regexp.MustCompile(`name="snapshot" value="([0-9a-f-]{36})"`)
+
+func TestPreviewAcceptAndRetry(t *testing.T) {
+	base := env(t, "BASE_URL")
+	reviewID := createReview(t, fixtureURL)
+	if status := waitForCapture(t, reviewID); status != "ready" {
+		t.Fatalf("capture ended %q", status)
+	}
+	reviewURL := base + "/reviews/" + reviewID
+
+	preview := get(t, reviewURL)
+	first := snapshotField.FindStringSubmatch(preview.Body)
+	if first == nil {
+		t.Fatalf("the preview has no accept form:\n%s", preview.Body)
+	}
+	for _, want := range []string{`id="accept"`, `id="retry"`, `data-live="false"`, "Preview of", "<iframe"} {
+		if !strings.Contains(preview.Body, want) {
+			t.Errorf("preview lacks %q", want)
+		}
+	}
+
+	t.Run("a request from another site is refused", func(t *testing.T) {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, reviewURL+"/snapshots", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close() //nolint:errcheck,gosec // test
+		if resp.StatusCode != http.StatusForbidden {
+			t.Errorf("status %d, want 403", resp.StatusCode)
+		}
+		if !strings.Contains(get(t, reviewURL).Body, first[1]) {
+			t.Error("the cross-site request replaced the snapshot")
+		}
+	})
+
+	t.Run("retry captures again and shows a new preview", func(t *testing.T) {
+		resp := do(t, http.MethodPost, reviewURL+"/snapshots", url.Values{})
+		if resp.Code != http.StatusSeeOther || resp.Header.Get("Location") != "/reviews/"+reviewID {
+			t.Fatalf("retry: status %d to %q", resp.Code, resp.Header.Get("Location"))
+		}
+		if status := waitForCapture(t, reviewID); status != "ready" {
+			t.Fatalf("second capture ended %q", status)
+		}
+		second := snapshotField.FindStringSubmatch(get(t, reviewURL).Body)
+		if second == nil || second[1] == first[1] {
+			t.Fatalf("the preview still shows the first snapshot (%v)", second)
+		}
+
+		// The first preview's Accept button, pressed late in another tab,
+		// must not make the review live with either snapshot.
+		do(t, http.MethodPost, reviewURL+"/accept", url.Values{"snapshot": {first[1]}})
+		if page := get(t, reviewURL); !strings.Contains(page.Body, `data-live="false"`) {
+			t.Error("a stale accept made the review live")
+		}
+
+		resp = do(t, http.MethodPost, reviewURL+"/accept", url.Values{"snapshot": {second[1]}})
+		if resp.Code != http.StatusSeeOther {
+			t.Fatalf("accept: status %d %q", resp.Code, resp.Body)
+		}
+		live := get(t, reviewURL)
+		for _, want := range []string{`data-live="true"`, "Snapshot of", "<iframe"} {
+			if !strings.Contains(live.Body, want) {
+				t.Errorf("live review lacks %q", want)
+			}
+		}
+		for _, gone := range []string{`id="accept"`, `id="retry"`} {
+			if strings.Contains(live.Body, gone) {
+				t.Errorf("live review still shows %q", gone)
+			}
+		}
+
+		// Once live, a retry no longer replaces what people are reading.
+		do(t, http.MethodPost, reviewURL+"/snapshots", url.Values{})
+		if page := get(t, reviewURL); !strings.Contains(page.Body, `data-live="true"`) {
+			t.Error("a retry replaced an accepted snapshot")
+		}
+	})
+
+	t.Run("bad requests", func(t *testing.T) {
+		missing := "/reviews/01900000-0000-7000-8000-000000000000"
+		for path, want := range map[string]int{
+			"/reviews/" + reviewID + "/accept": http.StatusBadRequest, // no snapshot named
+			missing + "/snapshots":             http.StatusNotFound,
+			"/reviews/not-an-id/snapshots":     http.StatusNotFound,
+		} {
+			if resp := do(t, http.MethodPost, base+path, url.Values{}); resp.Code != want {
+				t.Errorf("POST %s: status %d, want %d", path, resp.Code, want)
+			}
+		}
+		resp := do(t, http.MethodPost, base+missing+"/accept", url.Values{"snapshot": {first[1]}})
+		if resp.Code != http.StatusNotFound {
+			t.Errorf("accept on an unknown review: status %d, want 404", resp.Code)
+		}
+	})
+}
+
+func TestFailedCaptureCanBeRetried(t *testing.T) {
+	reviewID := createReview(t, "https://postgres.links_default/")
+	if status := waitForCapture(t, reviewID); status != "failed" {
+		t.Fatalf("capture ended %q, want failed", status)
+	}
+	reviewURL := env(t, "BASE_URL") + "/reviews/" + reviewID
+	page := get(t, reviewURL)
+	if !strings.Contains(page.Body, `id="retry"`) || strings.Contains(page.Body, `id="accept"`) {
+		t.Fatalf("a failed capture should offer retry and not accept:\n%s", page.Body)
+	}
+
+	if resp := do(t, http.MethodPost, reviewURL+"/snapshots", url.Values{}); resp.Code != http.StatusSeeOther {
+		t.Fatalf("retry: status %d", resp.Code)
+	}
+	// The address is still unreachable, so the new capture fails too, and
+	// the page says so again rather than showing the stale failure.
+	if status := waitForCapture(t, reviewID); status != "failed" {
+		t.Errorf("retried capture ended %q, want failed", status)
+	}
+	if page := get(t, reviewURL); !strings.Contains(page.Body, "could not be reached") {
+		t.Errorf("no reason shown after the retry:\n%s", page.Body)
+	}
+}
