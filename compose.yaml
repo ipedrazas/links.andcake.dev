@@ -43,9 +43,13 @@ services:
       - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025"
       - "127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025"
 
-  # Headless Chrome for page capture. Unused until phase 2.
+  # Headless Chrome for page capture, driven over the DevTools protocol.
   chrome:
     image: chromedp/headless-shell:stable
+    ports:
+      - "127.0.0.1:${CHROME_PORT:-9222}:9222"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
   migrate:
     <<: *app

@@ -1,0 +1,27 @@
+# Capture spike corpus: platform and URL, one page per line.
+# Run with: go run ./cmd/capture corpus -o <folder> docs/spikes/capture-corpus.txt
+
+substack  https://www.astralcodexten.com/p/questionable-metaphors
+substack  https://www.noahpinion.blog/p/america-needs-safe-subways
+substack  https://www.oneusefulthing.org/p/30-months-on-the-exponential-in-charts
+substack  https://www.construction-physics.com/p/the-structure-of-technological-search
+
+medium    https://medium.com/@karpathy/software-2-0-a64152b37c35
+medium    https://medium.com/airbnb-engineering/de-identifying-text-at-scale-how-airbnb-protects-personal-data-in-ai-training-32f3ff8ff7d0
+medium    https://netflixtechblog.com/inference-in-netflixs-model-serving-from-classical-ml-to-llms-28ba6b9b08f1
+medium    https://medium.com/pinterest-engineering/building-an-internal-data-science-agent-at-pinterest-fa90771b8dd4
+
+wordpress https://www.joelonsoftware.com/2000/04/06/things-you-should-never-do-part-i/
+wordpress https://css-tricks.com/snippets/css/a-guide-to-flexbox/
+wordpress https://stratechery.com/2015/aggregation-theory/
+wordpress https://waitbutwhy.com/2015/01/artificial-intelligence-revolution-1.html
+
+ghost     https://blog.codinghorror.com/the-best-code-is-no-code-at-all/
+ghost     https://www.troyhunt.com/passwords-evolved-authentication-guidance-for-the-modern-era/
+ghost     https://www.404media.co/just-like-us-baboons-love-to-play-games-on-touchscreens-scientists-discover/
+ghost     https://www.platformer.news/australia-teen-social-media-ban-report/
+
+personal  https://paulgraham.com/greatwork.html
+personal  https://jvns.ca/blog/2023/11/01/confusing-git-terminology/
+personal  https://simonwillison.net/2022/Nov/6/what-to-blog-about/
+personal  https://overreacted.io/a-complete-guide-to-useeffect/

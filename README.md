@@ -32,7 +32,7 @@ task dev
 ```
 
 If a default port is taken, override it: `SERVER_PORT`, `POSTGRES_PORT`,
-`OBJECTSTORE_PORT`, `MAILPIT_UI_PORT`, `MAILPIT_SMTP_PORT`. For example
+`OBJECTSTORE_PORT`, `MAILPIT_UI_PORT`, `MAILPIT_SMTP_PORT`, `CHROME_PORT`. For example
 `SERVER_PORT=18080 task up`.
 
 ## Testing
@@ -52,12 +52,24 @@ task ci                # everything CI runs
 | `cmd/server` | HTTP server: pages and API |
 | `cmd/worker` | Background job runner |
 | `cmd/migrate` | Applies database migrations and exits |
+| `cmd/capture` | Command-line tool that freezes a page into a snapshot folder |
 | `internal/store` | Connection pool, migrations, SQL queries and generated code (`dbgen`) |
+| `internal/capture` | Page capture: browser control, cleaning, asset download |
 | `internal/jobs` | Job definitions and queue clients |
 | `internal/httpserver` | Routes and handlers |
 | `internal/web` | Embedded templates and built frontend bundles |
 | `web` | TypeScript sources |
 | `e2e` | Tests that run against the Compose stack |
+
+## Capturing a page by hand
+
+```sh
+task capture -- snap -o out https://example.com/post   # freeze a page into ./out
+task capture -- verify out                             # check it is script-free and self-contained
+```
+
+The capture spike's findings are in
+[`docs/spikes/capture-spike.md`](docs/spikes/capture-spike.md).
 
 ## Changing the database
 

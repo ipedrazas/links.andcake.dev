@@ -94,7 +94,7 @@ Rules that follow from the schema:
 1. Validate the URL: `http` or `https` only, public host only.
 2. Load in headless Chrome, wait for network quiet with a hard timeout, scroll to trigger lazy loading.
 3. Serialise the rendered DOM. Remove scripts, event-handler attributes, `javascript:` URLs, `<base>`, meta refresh, forms' actions, and nested frames.
-4. Fetch each stylesheet, image and font; store it as a content-hashed asset; rewrite its URL to the relative `a/{hash}` form. Stylesheets get the same rewriting for the URLs inside them.
+4. Fetch each stylesheet, image and font through the browser (the spike found that separate downloads get refused by some sites); store it as a content-hashed asset; rewrite its URL to the relative `a/{hash}` form. Stylesheets get the same rewriting for the URLs inside them.
 5. Store the rewritten HTML, record its hash, mark the snapshot `ready`.
 
 Safety rules that apply from the first capture:
@@ -106,7 +106,7 @@ Safety rules that apply from the first capture:
 
 - Each thread's selector is a W3C Web Annotation target holding a `TextQuoteSelector` (exact text plus about 32 characters either side) and a `TextPositionSelector` (offsets into the document's text content).
 - Resolution tries position first and checks it against the quote, then falls back to quote search. A thread that cannot be anchored is still listed in the panel, marked as orphaned.
-- Whether to vendor Hypothesis's anchoring code (BSD-2-Clause, notice kept) or write a smaller version of our own is decided by the phase 2 spike.
+- The anchoring code is Hypothesis's anchoring module, copied in with its BSD-2-Clause notice (decided by the phase 2 spike, `docs/spikes/capture-spike.md`).
 
 ### Identity and permissions
 
@@ -206,6 +206,7 @@ After capture the owner sees the snapshot as a preview with two choices: accept 
 - [ ] A ready snapshot shows as a preview with Accept and Retry
 - [ ] Retry produces a new snapshot and the preview updates when it is ready
 - [ ] A failed capture shows a readable reason and can be retried
+- [ ] A capture that a site answered with a bot check counts as failed, with that reason
 - [ ] Commenting is unavailable until a snapshot is accepted
 - [ ] Accepted-without-retry can be counted from the data (first success metric)
 
