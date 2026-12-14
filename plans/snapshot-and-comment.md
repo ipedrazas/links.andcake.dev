@@ -87,7 +87,7 @@ Rules that follow from the schema:
 
 - A snapshot row never changes once `ready`. Retry and re-capture create a new row.
 - Assets are content-addressed and shared across snapshots. Deleting a review deletes its snapshots and any assets no other snapshot uses.
-- Deleting a comment is a soft delete. A deleted first comment with replies shows as "deleted"; with no replies, the whole thread goes.
+- Deleting a comment keeps its row but erases its text. A deleted first comment shows as "deleted" while the thread has other comments; a thread with no comments left is removed, rows and all.
 - Every mutation of a thread or comment writes an `events` row in the same transaction. This starts in phase 5, before live delivery exists, so phase 11 only adds the stream.
 
 ### Capture pipeline

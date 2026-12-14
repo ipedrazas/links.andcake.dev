@@ -11,6 +11,18 @@ import (
 	"github.com/google/uuid"
 )
 
+const countLiveComments = `-- name: CountLiveComments :one
+SELECT count(*) FROM comments
+WHERE thread_id = $1 AND deleted_at IS NULL
+`
+
+func (q *Queries) CountLiveComments(ctx context.Context, threadID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countLiveComments, threadID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createComment = `-- name: CreateComment :one
 INSERT INTO comments (thread_id, author_id, body)
 VALUES ($1, $2, $3)
@@ -88,12 +100,94 @@ func (q *Queries) CreateThread(ctx context.Context, arg CreateThreadParams) (Thr
 	return i, err
 }
 
+const deleteThread = `-- name: DeleteThread :exec
+DELETE FROM threads
+WHERE id = $1
+`
+
+func (q *Queries) DeleteThread(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteThread, id)
+	return err
+}
+
+const getComment = `-- name: GetComment :one
+SELECT id, thread_id, author_id, body, created_at, edited_at, deleted_at FROM comments
+WHERE id = $1
+`
+
+func (q *Queries) GetComment(ctx context.Context, id uuid.UUID) (Comment, error) {
+	row := q.db.QueryRow(ctx, getComment, id)
+	var i Comment
+	err := row.Scan(
+		&i.ID,
+		&i.ThreadID,
+		&i.AuthorID,
+		&i.Body,
+		&i.CreatedAt,
+		&i.EditedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
+const getCommentReview = `-- name: GetCommentReview :one
+SELECT s.review_id
+FROM comments c
+JOIN threads t ON t.id = c.thread_id
+JOIN snapshots s ON s.id = t.snapshot_id
+WHERE c.id = $1
+`
+
+// The review a comment belongs to.
+func (q *Queries) GetCommentReview(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getCommentReview, id)
+	var review_id uuid.UUID
+	err := row.Scan(&review_id)
+	return review_id, err
+}
+
+const getThread = `-- name: GetThread :one
+SELECT id, snapshot_id, author_id, selector, status, resolved_by, resolved_at, created_at FROM threads
+WHERE id = $1
+`
+
+func (q *Queries) GetThread(ctx context.Context, id uuid.UUID) (Thread, error) {
+	row := q.db.QueryRow(ctx, getThread, id)
+	var i Thread
+	err := row.Scan(
+		&i.ID,
+		&i.SnapshotID,
+		&i.AuthorID,
+		&i.Selector,
+		&i.Status,
+		&i.ResolvedBy,
+		&i.ResolvedAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getThreadReview = `-- name: GetThreadReview :one
+SELECT s.review_id
+FROM threads t
+JOIN snapshots s ON s.id = t.snapshot_id
+WHERE t.id = $1
+`
+
+// The review a thread belongs to.
+func (q *Queries) GetThreadReview(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getThreadReview, id)
+	var review_id uuid.UUID
+	err := row.Scan(&review_id)
+	return review_id, err
+}
+
 const listComments = `-- name: ListComments :many
 SELECT c.id, c.thread_id, c.author_id, c.body, c.created_at, c.edited_at, c.deleted_at, u.display_name AS author_display_name, u.email AS author_email
 FROM comments c
 JOIN threads t ON t.id = c.thread_id
 JOIN users u ON u.id = c.author_id
-WHERE t.snapshot_id = $1 AND c.deleted_at IS NULL
+WHERE t.snapshot_id = $1
 ORDER BY c.created_at, c.id
 `
 
@@ -104,6 +198,8 @@ type ListCommentsRow struct {
 }
 
 // Every comment on a snapshot's threads, oldest first, with its author.
+// Deleted comments are included: a deleted first comment still holds its
+// thread's place.
 func (q *Queries) ListComments(ctx context.Context, snapshotID uuid.UUID) ([]ListCommentsRow, error) {
 	rows, err := q.db.Query(ctx, listComments, snapshotID)
 	if err != nil {
@@ -171,6 +267,51 @@ func (q *Queries) ListEvents(ctx context.Context, arg ListEventsParams) ([]Event
 	return items, nil
 }
 
+const listThreadComments = `-- name: ListThreadComments :many
+SELECT c.id, c.thread_id, c.author_id, c.body, c.created_at, c.edited_at, c.deleted_at, u.display_name AS author_display_name, u.email AS author_email
+FROM comments c
+JOIN users u ON u.id = c.author_id
+WHERE c.thread_id = $1
+ORDER BY c.created_at, c.id
+`
+
+type ListThreadCommentsRow struct {
+	Comment           Comment
+	AuthorDisplayName *string
+	AuthorEmail       string
+}
+
+// The comments of one thread, oldest first, deleted ones included.
+func (q *Queries) ListThreadComments(ctx context.Context, threadID uuid.UUID) ([]ListThreadCommentsRow, error) {
+	rows, err := q.db.Query(ctx, listThreadComments, threadID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListThreadCommentsRow
+	for rows.Next() {
+		var i ListThreadCommentsRow
+		if err := rows.Scan(
+			&i.Comment.ID,
+			&i.Comment.ThreadID,
+			&i.Comment.AuthorID,
+			&i.Comment.Body,
+			&i.Comment.CreatedAt,
+			&i.Comment.EditedAt,
+			&i.Comment.DeletedAt,
+			&i.AuthorDisplayName,
+			&i.AuthorEmail,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listThreads = `-- name: ListThreads :many
 SELECT id, snapshot_id, author_id, selector, status, resolved_by, resolved_at, created_at FROM threads
 WHERE snapshot_id = $1
@@ -206,6 +347,19 @@ func (q *Queries) ListThreads(ctx context.Context, snapshotID uuid.UUID) ([]Thre
 	return items, nil
 }
 
+const markCommentDeleted = `-- name: MarkCommentDeleted :exec
+UPDATE comments
+SET body = '', deleted_at = now()
+WHERE id = $1
+`
+
+// The row stays, so that a first comment can keep its thread's place, but
+// what the person wrote is erased.
+func (q *Queries) MarkCommentDeleted(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, markCommentDeleted, id)
+	return err
+}
+
 const nextEventSeq = `-- name: NextEventSeq :one
 UPDATE reviews
 SET event_seq = event_seq + 1
@@ -220,4 +374,20 @@ func (q *Queries) NextEventSeq(ctx context.Context, id uuid.UUID) (int64, error)
 	var event_seq int64
 	err := row.Scan(&event_seq)
 	return event_seq, err
+}
+
+const updateCommentBody = `-- name: UpdateCommentBody :exec
+UPDATE comments
+SET body = $2, edited_at = now()
+WHERE id = $1
+`
+
+type UpdateCommentBodyParams struct {
+	ID   uuid.UUID
+	Body string
+}
+
+func (q *Queries) UpdateCommentBody(ctx context.Context, arg UpdateCommentBodyParams) error {
+	_, err := q.db.Exec(ctx, updateCommentBody, arg.ID, arg.Body)
+	return err
 }

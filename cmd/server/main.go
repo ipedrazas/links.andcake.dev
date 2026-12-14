@@ -72,9 +72,9 @@ func serve(logger *slog.Logger) error {
 			return err
 		}
 	}
-	// There is no sign-in yet: one stand-in user owns every review. Do not
-	// expose the server to the internet in this state.
-	owner, err := reviews.DevUser(ctx, pool)
+	// There is no sign-in yet: anyone can act as either stand-in user. Do
+	// not expose the server to the internet in this state.
+	users, err := reviews.DevUsers(ctx, pool)
 	if err != nil {
 		return err
 	}
@@ -84,7 +84,7 @@ func serve(logger *slog.Logger) error {
 		Reviews:        reviews.NewService(pool, queue),
 		Tokens:         tokens,
 		SnapshotOrigin: cfg.SnapshotOrigin,
-		OwnerID:        owner,
+		Users:          users,
 		Logger:         logger,
 	}
 	appHandler, err := app.Handler()

@@ -14,6 +14,15 @@
         · captured <time datetime="{{.CapturedAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.CapturedAt.Format "2 Jan 2006, 15:04 MST"}}</time>
       {{end}}
     </p>
+    {{if .OtherUsers}}
+      <form class="dev-user" method="post" action="/dev/user">
+        <input type="hidden" name="review" value="{{.ID}}">
+        <span>No sign-in yet. Acting as <strong id="acting-as">{{.User.Name}}</strong>.</span>
+        {{range .OtherUsers}}
+          <button class="secondary" name="user" value="{{.ID}}">Switch to {{.Name}}</button>
+        {{end}}
+      </form>
+    {{end}}
   </header>
 
   {{if and .FrameURL (not .Live)}}
@@ -31,7 +40,7 @@
     </section>
   {{end}}
 
-  <main id="review" data-review-id="{{.ID}}" data-snapshot-id="{{.SnapshotID}}" data-status="{{.Status}}" data-live="{{.Live}}">
+  <main id="review" data-review-id="{{.ID}}" data-snapshot-id="{{.SnapshotID}}" data-user-id="{{.User.ID}}" data-status="{{.Status}}" data-live="{{.Live}}">
     {{if and .FrameURL .Live}}
       <div class="workspace">
         <div id="page" class="page">

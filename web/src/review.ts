@@ -18,7 +18,11 @@ if (frame instanceof HTMLIFrameElement) {
   listenToSnapshot(frame);
   // Comments exist only once the owner has accepted the snapshot.
   if (root?.dataset["live"] === "true") {
-    startComments(frame, root.dataset["reviewId"] ?? "", root.dataset["snapshotId"] ?? "");
+    startComments(frame, {
+      reviewId: root.dataset["reviewId"] ?? "",
+      snapshotId: root.dataset["snapshotId"] ?? "",
+      userId: root.dataset["userId"] ?? "",
+    });
   }
 }
 

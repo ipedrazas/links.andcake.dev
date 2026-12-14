@@ -178,13 +178,27 @@ func (s *Service) Retry(ctx context.Context, reviewID uuid.UUID) error {
 	})
 }
 
-// DevUser returns the single stand-in user that owns every review until
-// sign-in exists (phase 8 of the plan removes this).
-func DevUser(ctx context.Context, pool *pgxpool.Pool) (uuid.UUID, error) {
-	name := "Developer"
-	user, err := dbgen.New(pool).UpsertUser(ctx, dbgen.UpsertUserParams{Email: "dev@localhost", DisplayName: &name})
-	if err != nil {
-		return uuid.Nil, fmt.Errorf("create development user: %w", err)
+// Account is a person who can act in the app.
+type Account struct {
+	ID   uuid.UUID
+	Name string
+}
+
+// DevUsers returns the stand-in users the app runs with until sign-in
+// exists (phase 8 of the plan removes this). The first is the default; the
+// second is there so that "only your own comments" can be tried out.
+func DevUsers(ctx context.Context, pool *pgxpool.Pool) ([]Account, error) {
+	queries := dbgen.New(pool)
+	var accounts []Account
+	for _, user := range []struct{ email, name string }{
+		{"dev@localhost", "Developer"},
+		{"reviewer@localhost", "Reviewer"},
+	} {
+		row, err := queries.UpsertUser(ctx, dbgen.UpsertUserParams{Email: user.email, DisplayName: &user.name})
+		if err != nil {
+			return nil, fmt.Errorf("create development user: %w", err)
+		}
+		accounts = append(accounts, Account{ID: row.ID, Name: user.name})
 	}
-	return user.ID, nil
+	return accounts, nil
 }

@@ -33,10 +33,44 @@ type Thread struct {
 
 // Comment is one message in a thread.
 type Comment struct {
-	ID        uuid.UUID `json:"id"`
-	Author    Author    `json:"author"`
-	Body      string    `json:"body"`
-	CreatedAt time.Time `json:"created_at"`
+	ID uuid.UUID `json:"id"`
+	// Author is nil for a deleted comment.
+	Author    *Author    `json:"author,omitempty"`
+	Body      string     `json:"body"`
+	CreatedAt time.Time  `json:"created_at"`
+	EditedAt  *time.Time `json:"edited_at,omitempty"`
+	// Deleted marks the place of a thread's first comment after its author
+	// deleted it while there were replies. Other deleted comments are not
+	// listed at all.
+	Deleted bool `json:"deleted,omitempty"`
+}
+
+// commentFrom turns a stored comment into the one people see. It reports
+// false for a comment that should not be listed: a deleted one, unless it
+// is the first of its thread, which keeps its place.
+func commentFrom(row dbgen.Comment, displayName *string, email string, first bool) (Comment, bool) {
+	if row.DeletedAt != nil {
+		return Comment{ID: row.ID, CreatedAt: row.CreatedAt, Deleted: true}, first
+	}
+	return Comment{
+		ID:        row.ID,
+		Author:    &Author{ID: row.AuthorID, Name: authorName(displayName, email)},
+		Body:      row.Body,
+		CreatedAt: row.CreatedAt,
+		EditedAt:  row.EditedAt,
+	}, true
+}
+
+// cleanBody checks the text of a comment and returns it as it will be stored.
+func cleanBody(body string) (string, error) {
+	body = strings.TrimSpace(body)
+	switch {
+	case body == "":
+		return "", &InvalidInputError{Reason: "Write a comment first."}
+	case utf8.RuneCountInString(body) > MaxCommentLength:
+		return "", &InvalidInputError{Reason: fmt.Sprintf("The comment is too long; the limit is %d characters.", MaxCommentLength)}
+	}
+	return body, nil
 }
 
 // Author is what other people in a review see of a person.
@@ -57,7 +91,13 @@ func authorName(displayName *string, email string) string {
 }
 
 // Event types written to the events table.
-const eventThreadCreated = "thread.created"
+const (
+	eventThreadCreated  = "thread.created"
+	eventThreadDeleted  = "thread.deleted"
+	eventCommentCreated = "comment.created"
+	eventCommentEdited  = "comment.edited"
+	eventCommentDeleted = "comment.deleted"
+)
 
 // recordEvent appends an event to a review's history. It must run in the
 // same transaction as the change it describes.
@@ -90,12 +130,9 @@ type NewThread struct {
 // its first comment. The review must be live: until its owner accepts a
 // snapshot there is nothing to comment on.
 func (s *Service) CreateThread(ctx context.Context, reviewID, authorID uuid.UUID, input NewThread) (*Thread, error) {
-	body := strings.TrimSpace(input.Body)
-	switch {
-	case body == "":
-		return nil, &InvalidInputError{Reason: "Write a comment first."}
-	case utf8.RuneCountInString(body) > MaxCommentLength:
-		return nil, &InvalidInputError{Reason: fmt.Sprintf("The comment is too long; the limit is %d characters.", MaxCommentLength)}
+	body, err := cleanBody(input.Body)
+	if err != nil {
+		return nil, err
 	}
 	if err := input.Target.validate(); err != nil {
 		return nil, &InvalidInputError{Reason: err.Error()}
@@ -130,17 +167,13 @@ func (s *Service) CreateThread(ctx context.Context, reviewID, authorID uuid.UUID
 		if err != nil {
 			return err
 		}
+		first, _ := commentFrom(comment, author.DisplayName, author.Email, true)
 		created = &Thread{
 			ID:        thread.ID,
 			Target:    input.Target,
 			Status:    thread.Status,
 			CreatedAt: thread.CreatedAt,
-			Comments: []Comment{{
-				ID:        comment.ID,
-				Author:    Author{ID: author.ID, Name: authorName(author.DisplayName, author.Email)},
-				Body:      comment.Body,
-				CreatedAt: comment.CreatedAt,
-			}},
+			Comments:  []Comment{first},
 		}
 		return nil
 	})
@@ -184,17 +217,19 @@ func (s *Service) ListThreads(ctx context.Context, reviewID uuid.UUID) (*Threads
 			ID: row.ID, Target: target, Status: row.Status, CreatedAt: row.CreatedAt, Comments: []Comment{},
 		})
 	}
+	seen := make(map[uuid.UUID]int, len(rows))
 	for _, row := range comments {
 		i, ok := index[row.Comment.ThreadID]
 		if !ok {
 			continue // its thread was created after the threads were listed
 		}
-		result.Threads[i].Comments = append(result.Threads[i].Comments, Comment{
-			ID:        row.Comment.ID,
-			Author:    Author{ID: row.Comment.AuthorID, Name: authorName(row.AuthorDisplayName, row.AuthorEmail)},
-			Body:      row.Comment.Body,
-			CreatedAt: row.Comment.CreatedAt,
-		})
+		// Seen is counted apart from Comments because deleted replies are
+		// seen but not listed.
+		first := seen[row.Comment.ThreadID] == 0
+		seen[row.Comment.ThreadID]++
+		if comment, ok := commentFrom(row.Comment, row.AuthorDisplayName, row.AuthorEmail, first); ok {
+			result.Threads[i].Comments = append(result.Threads[i].Comments, comment)
+		}
 	}
 	return result, nil
 }
