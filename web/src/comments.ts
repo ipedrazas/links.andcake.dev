@@ -9,9 +9,12 @@ import type { Anchor, HostMessage, Target } from "./messages";
 
 type Comment = {
   id: string;
-  author: { id: string; name: string };
+  /** Absent on the placeholder of a deleted comment. */
+  author?: { id: string; name: string };
   body: string;
   created_at: string;
+  edited_at?: string;
+  deleted?: boolean;
 };
 
 type Thread = {
@@ -24,11 +27,16 @@ type Thread = {
 
 type Draft = { target: Target; top: number };
 
+/** What a change to a thread came to: the thread as it now stands (null if it is gone), or what went wrong. */
+type Outcome = { thread: Thread | null } | { error: string };
+
+export type Session = { reviewId: string; snapshotId: string; userId: string };
+
 /** Space left between two cards in the panel, in pixels. */
 const GAP = 8;
 const DRAFT_ID = "draft";
 
-export function startComments(frame: HTMLIFrameElement, reviewId: string, snapshotId: string): void {
+export function startComments(frame: HTMLIFrameElement, { reviewId, snapshotId, userId }: Session): void {
   const page = mustFind("page");
   const panel = mustFind("panel");
   const list = mustFind("threads");
@@ -45,6 +53,8 @@ export function startComments(frame: HTMLIFrameElement, reviewId: string, snapsh
   let selection: Draft | null = null;
   let draft: Draft | null = null;
   const cards = new Map<string, HTMLElement>();
+  // Cards change height as forms in them open and close.
+  const resized = new ResizeObserver(() => layout());
 
   function post(message: HostMessage): void {
     // The frame is sandboxed, so its origin has no name to address. Only
@@ -71,6 +81,7 @@ export function startComments(frame: HTMLIFrameElement, reviewId: string, snapsh
     for (const thread of threads) {
       if (!cards.has(thread.id)) {
         const card = threadCard(thread);
+        resized.observe(card);
         cards.set(thread.id, card);
         list.append(card);
       }
@@ -146,27 +157,189 @@ export function startComments(frame: HTMLIFrameElement, reviewId: string, snapsh
     lost.textContent = "This passage could not be found on the page.";
     card.append(quote, lost);
 
-    for (const comment of thread.comments) {
-      const block = element("div", "comment");
-      const meta = element("p", "meta");
-      const author = element("strong");
-      author.textContent = comment.author.name;
-      const time = document.createElement("time");
-      time.dateTime = comment.created_at;
-      time.textContent = formatTime(comment.created_at);
-      meta.append(author, " ", time);
-      const body = element("p", "body");
-      body.textContent = comment.body; // text, never HTML
-      block.append(meta, body);
-      card.append(block);
-    }
+    for (const comment of thread.comments) card.append(commentBlock(thread.id, comment));
+
+    const reply = linkButton("Reply", "reply-open");
+    reply.addEventListener("click", () => {
+      if (focused !== thread.id) focus(thread.id, false);
+      const form = textForm({
+        label: "Reply",
+        submit: "Reply",
+        save: (text) => change(thread.id, "POST", `/api/threads/${thread.id}/comments`, { body: text }),
+        close: () => form.replaceWith(reply),
+      });
+      form.classList.add("reply");
+      reply.replaceWith(form);
+      form.querySelector("textarea")?.focus({ preventScroll: true });
+    });
+    card.append(reply);
 
     const choose = (): void => focus(thread.id, true);
-    card.addEventListener("click", choose);
+    card.addEventListener("click", (event) => {
+      // Using a control in the card is not asking to go to the passage.
+      if (event.target instanceof Element && event.target.closest("button, textarea, form")) return;
+      choose();
+    });
     card.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && event.target === card) choose();
     });
     return card;
+  }
+
+  function commentBlock(threadId: string, comment: Comment): HTMLElement {
+    const block = element("div", "comment");
+    block.dataset["commentId"] = comment.id;
+    const body = element("p", "body");
+    if (comment.deleted || !comment.author) {
+      block.classList.add("deleted");
+      body.textContent = "This comment was deleted.";
+      block.append(body);
+      return block;
+    }
+
+    const meta = element("p", "meta");
+    const author = element("strong");
+    author.textContent = comment.author.name;
+    const time = document.createElement("time");
+    time.dateTime = comment.created_at;
+    time.textContent = formatTime(comment.created_at);
+    meta.append(author, " ", time);
+    if (comment.edited_at) {
+      const edited = element("span", "edited");
+      edited.textContent = "edited";
+      edited.title = formatTime(comment.edited_at);
+      meta.append(" · ", edited);
+    }
+    body.textContent = comment.body; // text, never HTML
+    block.append(meta, body);
+    // The server decides who may change a comment; this only hides
+    // controls that would be refused.
+    if (comment.author.id !== userId) return block;
+
+    const actions = element("div", "comment-actions");
+    const edit = linkButton("Edit", "edit");
+    const remove = linkButton("Delete", "delete");
+    actions.append(edit, remove);
+    block.append(actions);
+
+    edit.addEventListener("click", () => {
+      const form = textForm({
+        label: "Edit comment",
+        submit: "Save",
+        value: comment.body,
+        save: (text) => change(threadId, "PATCH", `/api/comments/${comment.id}`, { body: text }),
+        close: () => form.replaceWith(body, actions),
+      });
+      body.replaceWith(form);
+      actions.remove();
+      form.querySelector("textarea")?.focus({ preventScroll: true });
+    });
+
+    remove.addEventListener("click", () => {
+      const confirmBox = element("div", "confirm");
+      const question = element("span");
+      question.textContent = "Delete this comment?";
+      const problem = element("p", "error");
+      problem.setAttribute("role", "alert");
+      problem.hidden = true;
+      const yes = linkButton("Delete", "delete-confirm");
+      const no = linkButton("Cancel", "delete-cancel");
+      confirmBox.append(question, yes, no, problem);
+      actions.replaceWith(confirmBox);
+      yes.focus({ preventScroll: true });
+      no.addEventListener("click", () => confirmBox.replaceWith(actions));
+      yes.addEventListener("click", () => {
+        yes.disabled = true;
+        void change(threadId, "DELETE", `/api/comments/${comment.id}`).then((failure) => {
+          if (failure === null) return;
+          problem.textContent = failure;
+          problem.hidden = false;
+          yes.disabled = false;
+        });
+      });
+    });
+    return block;
+  }
+
+  /**
+   * A small form for one piece of text. `save` resolves to null when the
+   * text was saved, or to a sentence saying why it was not.
+   */
+  function textForm(options: {
+    label: string;
+    submit: string;
+    value?: string;
+    save: (text: string) => Promise<string | null>;
+    close: () => void;
+  }): HTMLFormElement {
+    const form = document.createElement("form");
+    form.className = "composer";
+    const text = document.createElement("textarea");
+    text.rows = 3;
+    text.maxLength = 10_000;
+    text.required = true;
+    text.placeholder = options.label;
+    text.setAttribute("aria-label", options.label);
+    text.value = options.value ?? "";
+    const problem = element("p", "error");
+    problem.setAttribute("role", "alert");
+    problem.hidden = true;
+    const actions = element("div", "actions");
+    const submit = document.createElement("button");
+    submit.className = "submit";
+    submit.textContent = options.submit;
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "secondary cancel";
+    cancel.textContent = "Cancel";
+    actions.append(submit, cancel);
+    form.append(text, problem, actions);
+
+    cancel.addEventListener("click", options.close);
+    form.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") options.close();
+      if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) form.requestSubmit();
+    });
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      submit.disabled = true;
+      problem.hidden = true;
+      void options.save(text.value).then((failure) => {
+        if (failure === null) return;
+        problem.textContent = failure;
+        problem.hidden = false;
+        submit.disabled = false;
+      });
+    });
+    return form;
+  }
+
+  /**
+   * Asks the server to change a thread and shows the result. Resolves to
+   * null when it worked, or to a sentence saying what went wrong.
+   */
+  async function change(threadId: string, method: string, path: string, body?: unknown): Promise<string | null> {
+    const outcome = await send(method, path, body);
+    if ("error" in outcome) return outcome.error;
+    showThread(threadId, outcome.thread);
+    return null;
+  }
+
+  /** Puts a thread as the server now has it in place of the one shown, or takes it away. */
+  function showThread(id: string, updated: Thread | null): void {
+    const index = threads.findIndex((thread) => thread.id === id);
+    if (updated && index >= 0) threads[index] = updated;
+    else if (updated) threads.push(updated);
+    else if (index >= 0) threads.splice(index, 1);
+
+    cards.get(id)?.remove();
+    cards.delete(id);
+    if (!updated) {
+      anchors.delete(id);
+      if (focused === id) focused = null;
+      sendThreads(); // takes the highlight off the page
+    }
+    render();
   }
 
   // ---- Focus -----------------------------------------------------------
@@ -228,60 +401,38 @@ export function startComments(frame: HTMLIFrameElement, reviewId: string, snapsh
     showButton();
     post({ type: "draft", target: from.target });
 
-    const form = document.createElement("form");
-    form.className = "thread composer";
+    const form = textForm({
+      label: "Write a comment",
+      submit: "Comment",
+      save: async (text) => {
+        const outcome = await send("POST", `/api/reviews/${reviewId}/threads`, {
+          snapshot_id: snapshotId,
+          target: from.target,
+          body: text,
+        });
+        if ("error" in outcome) return outcome.error;
+        endDraft();
+        if (outcome.thread) {
+          threads.push(outcome.thread);
+          sendThreads();
+          focus(outcome.thread.id, false);
+        }
+        return null;
+      },
+      close: () => {
+        endDraft();
+        render();
+      },
+    });
+    form.classList.add("thread");
     const quote = element("blockquote", "quote");
     quote.textContent = from.target.selector[0].exact;
-    const label = element("label", "visually-hidden");
-    label.textContent = "Comment";
-    const text = document.createElement("textarea");
+    form.prepend(quote);
+    const text = form.querySelector("textarea")!;
     text.id = "comment-text";
-    text.rows = 3;
-    text.maxLength = 10_000;
-    text.required = true;
-    text.placeholder = "Write a comment";
-    (label as HTMLLabelElement).htmlFor = text.id;
-    const problem = element("p", "error");
-    problem.setAttribute("role", "alert");
-    problem.hidden = true;
-    const actions = element("div", "actions");
-    const submit = document.createElement("button");
-    submit.id = "comment-submit";
-    submit.textContent = "Comment";
-    const cancel = document.createElement("button");
-    cancel.type = "button";
-    cancel.className = "secondary";
-    cancel.textContent = "Cancel";
-    actions.append(submit, cancel);
-    form.append(quote, label, text, problem, actions);
+    form.querySelector(".submit")!.id = "comment-submit";
 
-    cancel.addEventListener("click", () => {
-      endDraft();
-      render();
-    });
-    form.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") cancel.click();
-      if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) form.requestSubmit();
-    });
-    form.addEventListener("submit", (event) => {
-      event.preventDefault();
-      submit.disabled = true;
-      problem.hidden = true;
-      void createThread(from.target, text.value).then((result) => {
-        if (typeof result === "string") {
-          problem.textContent = result;
-          problem.hidden = false;
-          submit.disabled = false;
-          layout();
-          return;
-        }
-        threads.push(result);
-        endDraft();
-        sendThreads();
-        focus(result.id, false);
-      });
-    });
-
+    resized.observe(form);
     cards.set(DRAFT_ID, form);
     list.append(form);
     if (narrow.matches) setPanelOpen(true);
@@ -297,21 +448,21 @@ export function startComments(frame: HTMLIFrameElement, reviewId: string, snapsh
     post({ type: "draft", target: null });
   }
 
-  /** Saves a new thread. Returns it, or a sentence saying what went wrong. */
-  async function createThread(target: Target, body: string): Promise<Thread | string> {
+  /** Sends a change to the server. */
+  async function send(method: string, path: string, body?: unknown): Promise<Outcome> {
     try {
-      const response = await fetch(`/api/reviews/${reviewId}/threads`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ snapshot_id: snapshotId, target, body }),
+      const response = await fetch(path, {
+        method,
+        ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
       });
+      if (response.status === 204) return { thread: null };
       const result = (await response.json()) as unknown;
-      if (response.ok) return result as Thread;
-      if (isRecord(result) && typeof result["error"] === "string") return result["error"];
+      if (response.ok) return { thread: result as Thread };
+      if (isRecord(result) && typeof result["error"] === "string") return { error: result["error"] };
     } catch {
       // Fall through to the general message.
     }
-    return "The comment could not be saved. Check your connection and try again.";
+    return { error: "That could not be saved. Check your connection and try again." };
   }
 
   // ---- Messages from the frame -----------------------------------------
@@ -399,6 +550,14 @@ function element(tag: string, className = ""): HTMLElement {
   const created = document.createElement(tag);
   if (className) created.className = className;
   return created;
+}
+
+function linkButton(label: string, className: string): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = `link ${className}`;
+  button.textContent = label;
+  return button;
 }
 
 function formatTime(iso: string): string {

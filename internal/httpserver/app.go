@@ -37,6 +37,9 @@ type ReviewService interface {
 	Retry(ctx context.Context, reviewID uuid.UUID) error
 	ListThreads(ctx context.Context, reviewID uuid.UUID) (*reviews.Threads, error)
 	CreateThread(ctx context.Context, reviewID, authorID uuid.UUID, input reviews.NewThread) (*reviews.Thread, error)
+	Reply(ctx context.Context, threadID, authorID uuid.UUID, body string) (*reviews.Thread, error)
+	EditComment(ctx context.Context, commentID, userID uuid.UUID, body string) (*reviews.Thread, error)
+	DeleteComment(ctx context.Context, commentID, userID uuid.UUID) (*reviews.Thread, error)
 }
 
 // App holds what the app origin's handlers need.
@@ -45,9 +48,10 @@ type App struct {
 	Reviews        ReviewService
 	Tokens         *snaptoken.Signer
 	SnapshotOrigin string
-	// OwnerID owns every review until sign-in exists.
-	OwnerID uuid.UUID
-	Logger  *slog.Logger
+	// Users are the stand-in users a visitor can act as until sign-in
+	// exists. There is at least one; the first is the default.
+	Users  []reviews.Account
+	Logger *slog.Logger
 
 	templates *template.Template
 }
@@ -76,6 +80,10 @@ func (a *App) Handler() (http.Handler, error) {
 	mux.HandleFunc("GET /api/reviews/{id}/snapshot", a.snapshotStatus)
 	mux.HandleFunc("GET /api/reviews/{id}/threads", a.listThreads)
 	mux.HandleFunc("POST /api/reviews/{id}/threads", a.createThread)
+	mux.HandleFunc("POST /api/threads/{id}/comments", a.replyToThread)
+	mux.HandleFunc("PATCH /api/comments/{id}", a.editComment)
+	mux.HandleFunc("DELETE /api/comments/{id}", a.deleteComment)
+	mux.HandleFunc("POST /dev/user", a.chooseDevUser)
 
 	// Refuse state-changing requests that a browser says came from another
 	// site. Requests with no such signal (curl, tests) pass.
@@ -123,7 +131,7 @@ func (a *App) createReview(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	rawURL := r.PostFormValue("url")
 
-	review, err := a.Reviews.Create(r.Context(), a.OwnerID, rawURL)
+	review, err := a.Reviews.Create(r.Context(), a.user(r).ID, rawURL)
 	var invalid *reviews.InvalidURLError
 	switch {
 	case errors.As(err, &invalid):
@@ -153,6 +161,10 @@ type reviewPage struct {
 	// snapshot is a preview only the owner sees.
 	Live     bool
 	CanRetry bool
+	// User is who the visitor is acting as, and OtherUsers who else they
+	// could be.
+	User       reviews.Account
+	OtherUsers []reviews.Account
 }
 
 func (a *App) showReview(w http.ResponseWriter, r *http.Request) {
@@ -168,6 +180,12 @@ func (a *App) showReview(w http.ResponseWriter, r *http.Request) {
 		SnapshotID: review.Snapshot.ID.String(),
 		Live:       review.Live(),
 		CanRetry:   review.CanRetry(),
+		User:       a.user(r),
+	}
+	for _, user := range a.Users {
+		if user.ID != page.User.ID {
+			page.OtherUsers = append(page.OtherUsers, user)
+		}
 	}
 	if page.Title == "" {
 		page.Title = review.SourceUrl

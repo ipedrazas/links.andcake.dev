@@ -220,6 +220,41 @@ button.secondary {
 .comment .meta time { font-size: 0.8rem; color: var(--muted); }
 .comment .body { margin: 0.1rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 
+.comment + .comment { margin-top: 0.5rem; padding-top: 0.5rem; border-top: 1px solid var(--line); }
+.comment .edited { font-size: 0.8rem; color: var(--muted); }
+.comment.deleted .body { margin: 0; font-style: italic; color: var(--muted); }
+
+/* Small text controls inside a card. */
+button.link {
+  padding: 0;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--accent);
+  background: none;
+  border-radius: 2px;
+}
+
+button.link:hover { text-decoration: underline; }
+
+.comment-actions, .confirm { display: flex; gap: 0.6rem; align-items: baseline; flex-wrap: wrap; margin-top: 0.15rem; }
+.confirm { font-size: 0.8rem; }
+.confirm .error { flex-basis: 100%; }
+.thread .reply-open { margin-top: 0.5rem; }
+.thread form.composer { margin-top: 0.4rem; cursor: default; }
+.thread .composer .error { margin: 0 0 0.5rem; }
+
+.dev-user {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 0.4rem 0 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.dev-user button { padding: 0.15rem 0.5rem; font-size: 0.8rem; }
+
 .composer textarea {
   display: block;
   width: 100%;

@@ -32,14 +32,23 @@ If a default port is taken, override it: `SERVER_PORT`, `SNAPSHOT_PORT`,
 `POSTGRES_PORT`, `OBJECTSTORE_PORT`, `MAILPIT_UI_PORT`, `MAILPIT_SMTP_PORT`,
 `CHROME_PORT`. For example `SERVER_PORT=18080 SNAPSHOT_PORT=18081 task up`.
 
-There is no sign-in yet: every review belongs to one stand-in user. Do not
-put the server on the internet in this state.
+There is no sign-in yet: every visitor acts as one of two stand-in users. Do
+not put the server on the internet in this state.
 
 ## Commenting
 
 On an accepted review, select text on the page and press **Comment**. The
 thread appears beside the passage, which is highlighted. On a narrow screen
 the threads are in a drawer opened with the **Comments** button.
+
+Anyone can reply to a thread. People can edit and delete their own comments
+only, and the server enforces that. Deleting erases what was written. A
+deleted first comment leaves "This comment was deleted" in its place while
+the thread has replies; a thread with no comments left is removed, with its
+highlight.
+
+Until sign-in exists the review header offers a switch between two stand-in
+users, Developer and Reviewer, so that "your own comments only" can be tried.
 
 The page is in a sandboxed frame the app cannot see into. A small script
 inside the frame (`web/src/agent.ts`) reports selections and where each

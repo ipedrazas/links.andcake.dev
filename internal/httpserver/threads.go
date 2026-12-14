@@ -15,8 +15,13 @@ import (
 // longest selection and comment allowed, with room for JSON escaping.
 const maxThreadRequest = 256 << 10
 
+// maxCommentRequest bounds the body of a request that carries one comment.
+const maxCommentRequest = 128 << 10
+
+const notFoundMessage = "That could not be found. It may have been deleted."
+
 func (a *App) listThreads(w http.ResponseWriter, r *http.Request) {
-	reviewID, ok := a.reviewID(w, r)
+	reviewID, ok := a.pathID(w, r)
 	if !ok {
 		return
 	}
@@ -36,7 +41,7 @@ type createThreadRequest struct {
 }
 
 func (a *App) createThread(w http.ResponseWriter, r *http.Request) {
-	reviewID, ok := a.reviewID(w, r)
+	reviewID, ok := a.pathID(w, r)
 	if !ok {
 		return
 	}
@@ -44,7 +49,7 @@ func (a *App) createThread(w http.ResponseWriter, r *http.Request) {
 	if !a.decode(w, r, maxThreadRequest, &request) {
 		return
 	}
-	thread, err := a.Reviews.CreateThread(r.Context(), reviewID, a.OwnerID, reviews.NewThread{
+	thread, err := a.Reviews.CreateThread(r.Context(), reviewID, a.user(r).ID, reviews.NewThread{
 		SnapshotID: request.SnapshotID,
 		Target:     request.Target,
 		Body:       request.Body,
@@ -56,12 +61,68 @@ func (a *App) createThread(w http.ResponseWriter, r *http.Request) {
 	a.json(w, http.StatusCreated, thread)
 }
 
-// reviewID reads the review id from the path, answering 404 itself if it is
-// not an id.
-func (a *App) reviewID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
+type commentRequest struct {
+	Body string `json:"body"`
+}
+
+func (a *App) replyToThread(w http.ResponseWriter, r *http.Request) {
+	threadID, ok := a.pathID(w, r)
+	if !ok {
+		return
+	}
+	var request commentRequest
+	if !a.decode(w, r, maxCommentRequest, &request) {
+		return
+	}
+	thread, err := a.Reviews.Reply(r.Context(), threadID, a.user(r).ID, request.Body)
+	if err != nil {
+		a.apiError(w, err)
+		return
+	}
+	a.json(w, http.StatusCreated, thread)
+}
+
+func (a *App) editComment(w http.ResponseWriter, r *http.Request) {
+	commentID, ok := a.pathID(w, r)
+	if !ok {
+		return
+	}
+	var request commentRequest
+	if !a.decode(w, r, maxCommentRequest, &request) {
+		return
+	}
+	thread, err := a.Reviews.EditComment(r.Context(), commentID, a.user(r).ID, request.Body)
+	if err != nil {
+		a.apiError(w, err)
+		return
+	}
+	a.json(w, http.StatusOK, thread)
+}
+
+// deleteComment answers with the comment's thread as it now stands, or with
+// no content if the thread went with its last comment.
+func (a *App) deleteComment(w http.ResponseWriter, r *http.Request) {
+	commentID, ok := a.pathID(w, r)
+	if !ok {
+		return
+	}
+	thread, err := a.Reviews.DeleteComment(r.Context(), commentID, a.user(r).ID)
+	if err != nil {
+		a.apiError(w, err)
+		return
+	}
+	if thread == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	a.json(w, http.StatusOK, thread)
+}
+
+// pathID reads the id in the path, answering 404 itself if it is not one.
+func (a *App) pathID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 	id, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
-		a.jsonError(w, http.StatusNotFound, "There is no such review.")
+		a.jsonError(w, http.StatusNotFound, notFoundMessage)
 		return uuid.Nil, false
 	}
 	return id, true
@@ -97,7 +158,9 @@ func (a *App) apiError(w http.ResponseWriter, err error) {
 	case errors.As(err, &invalid):
 		a.jsonError(w, http.StatusUnprocessableEntity, invalid.Reason)
 	case errors.Is(err, reviews.ErrNotFound):
-		a.jsonError(w, http.StatusNotFound, "There is no such review.")
+		a.jsonError(w, http.StatusNotFound, notFoundMessage)
+	case errors.Is(err, reviews.ErrForbidden):
+		a.jsonError(w, http.StatusForbidden, "Only the person who wrote a comment can change it.")
 	case errors.Is(err, reviews.ErrConflict):
 		a.jsonError(w, http.StatusConflict, "The review has changed since this page was loaded. Reload the page and try again.")
 	default:

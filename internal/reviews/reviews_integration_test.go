@@ -99,6 +99,7 @@ type fixture struct {
 	queries  *dbgen.Queries
 	service  *reviews.Service
 	owner    uuid.UUID
+	other    uuid.UUID
 	browser  *fakeBrowser
 	store    *memoryStore
 	capturer *reviews.Capturer
@@ -113,15 +114,16 @@ func setup(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatalf("NewQueue: %v", err)
 	}
-	owner, err := reviews.DevUser(t.Context(), pool)
+	users, err := reviews.DevUsers(t.Context(), pool)
 	if err != nil {
-		t.Fatalf("DevUser: %v", err)
+		t.Fatalf("DevUsers: %v", err)
 	}
 	f := &fixture{
 		pool:    pool,
 		queries: dbgen.New(pool),
 		service: reviews.NewService(pool, queue),
-		owner:   owner,
+		owner:   users[0].ID,
+		other:   users[1].ID,
 		browser: &fakeBrowser{snapshot: frozenPage()},
 		store:   newMemoryStore(),
 	}
@@ -621,7 +623,7 @@ func TestThreads(t *testing.T) {
 			got := listed.Threads[i]
 			if got.ID != want.ID || got.Target != want.Target || len(got.Comments) != 1 ||
 				got.Comments[0].ID != want.Comments[0].ID || got.Comments[0].Body != want.Comments[0].Body ||
-				got.Comments[0].Author != want.Comments[0].Author {
+				*got.Comments[0].Author != *want.Comments[0].Author {
 				t.Errorf("thread %d = %+v, want %+v", i, got, want)
 			}
 		}
