@@ -71,7 +71,7 @@ jobs:
       - run: task test:e2e
       - name: Show service logs
         if: failure()
-        run: docker compose logs --no-color
+        run: task test:e2e:logs
       - name: Stop the stack
         if: always()
         run: task down -- --volumes

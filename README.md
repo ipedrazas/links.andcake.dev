@@ -21,19 +21,32 @@ task up      # build and start the whole stack in Docker
 task down    # stop it (task down -- --volumes also deletes its data)
 ```
 
-The app is then at <http://localhost:8080> and caught email at
-<http://localhost:8025>.
+The app is then at <http://localhost:8080>. Paste the address of a public
+page to create a review. Snapshots are served from a second origin,
+<http://localhost:8081>, and caught email is at <http://localhost:8025>.
 
-To work on the code, run the server and worker from source against the
-dependencies in Docker:
+After changing code, run `task up` again to rebuild.
 
-```sh
-task dev
-```
+If a default port is taken, override it: `SERVER_PORT`, `SNAPSHOT_PORT`,
+`POSTGRES_PORT`, `OBJECTSTORE_PORT`, `MAILPIT_UI_PORT`, `MAILPIT_SMTP_PORT`,
+`CHROME_PORT`. For example `SERVER_PORT=18080 SNAPSHOT_PORT=18081 task up`.
 
-If a default port is taken, override it: `SERVER_PORT`, `POSTGRES_PORT`,
-`OBJECTSTORE_PORT`, `MAILPIT_UI_PORT`, `MAILPIT_SMTP_PORT`, `CHROME_PORT`. For example
-`SERVER_PORT=18080 task up`.
+There is no sign-in yet: every review belongs to one stand-in user. Do not
+put the server on the internet in this state.
+
+## How capture is contained
+
+Capture loads pages chosen by strangers, so it is boxed in:
+
+- **Chrome** runs on a Docker network with no route out. Its only exit is
+  the `egress` proxy, which refuses any address that is not on the public
+  internet (loopback, private ranges, link-local and cloud metadata
+  addresses) and any port other than 80 and 443.
+- **Snapshots** have scripts, event handlers, frames and forms removed
+  before they are stored.
+- **Viewing** happens on a separate origin, in a sandboxed frame, under a
+  content security policy that allows only our own script. A snapshot
+  cannot reach the app or its cookies.
 
 ## Testing
 
@@ -41,7 +54,7 @@ If a default port is taken, override it: `SERVER_PORT`, `POSTGRES_PORT`,
 task lint              # golangci-lint and TypeScript type check
 task test              # unit tests, no Docker needed
 task test:integration  # adds tests that use Testcontainers (Postgres)
-task test:e2e          # starts the stack and tests it over HTTP
+task test:e2e          # starts the stack with a fixture site and tests it, including in a browser
 task ci                # everything CI runs
 ```
 
@@ -52,11 +65,16 @@ task ci                # everything CI runs
 | `cmd/server` | HTTP server: pages and API |
 | `cmd/worker` | Background job runner |
 | `cmd/migrate` | Applies database migrations and exits |
+| `cmd/egress` | Forward proxy that only connects to public addresses |
 | `cmd/capture` | Command-line tool that freezes a page into a snapshot folder |
 | `internal/store` | Connection pool, migrations, SQL queries and generated code (`dbgen`) |
 | `internal/capture` | Page capture: browser control, cleaning, asset download |
+| `internal/reviews` | Creating reviews; running a capture and storing its result |
+| `internal/egress`, `internal/netguard` | The egress proxy and the public-address rules |
+| `internal/objectstore` | S3-compatible storage for snapshots and assets |
+| `internal/snaptoken` | Signed, short-lived links to a snapshot |
 | `internal/jobs` | Job definitions and queue clients |
-| `internal/httpserver` | Routes and handlers |
+| `internal/httpserver` | Handlers for the app origin and the snapshot origin |
 | `internal/web` | Embedded templates and built frontend bundles |
 | `web` | TypeScript sources |
 | `e2e` | Tests that run against the Compose stack |

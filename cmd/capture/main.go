@@ -56,7 +56,10 @@ func run(ctx context.Context, args []string) error {
 		return rescore(target)
 	}
 
-	browser := capture.Connect(ctx, envOr("CHROME_URL", "ws://127.0.0.1:9222"))
+	browser, err := capture.Connect(ctx, envOr("CHROME_URL", "ws://127.0.0.1:9222"))
+	if err != nil {
+		return err
+	}
 	defer browser.Close()
 
 	switch args[0] {

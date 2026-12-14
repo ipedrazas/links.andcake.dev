@@ -37,6 +37,11 @@ type Snapshot struct {
 	HTML      []byte  `json:"-"`
 }
 
+// StatusError is returned when the page itself answered with an HTTP error.
+type StatusError struct{ Code int }
+
+func (e *StatusError) Error() string { return fmt.Sprintf("the page answered with status %d", e.Code) }
+
 // Options adjusts a capture.
 type Options struct {
 	// Screenshots also records what the live page looked like.
@@ -60,6 +65,9 @@ func (b *Browser) Capture(ctx context.Context, pageURL string, opts Options) (*S
 	snap := &Snapshot{URL: pageURL, CapturedAt: started.UTC()}
 	if snap.Warnings, err = t.settle(pageURL); err != nil {
 		return nil, err
+	}
+	if t.status >= 400 {
+		return nil, &StatusError{Code: t.status}
 	}
 	if snap.Live, err = t.metrics(); err != nil {
 		return nil, err
@@ -89,8 +97,14 @@ func (b *Browser) Capture(ctx context.Context, pageURL string, opts Options) (*S
 		return nil, fmt.Errorf("parse serialised page: %w", err)
 	}
 
-	fetcher := newFetcher(b.HTTPClient, b.userAgent)
+	if err := t.useMainFrame(); err != nil {
+		return nil, err
+	}
+	fetcher := newFetcher(t.download)
 	(&rewriter{ctx: ctx, base: base, fetcher: fetcher}).process(doc)
+	if fetcher.tooLarge {
+		return nil, ErrTooLarge
+	}
 
 	var out bytes.Buffer
 	if err := html.Render(&out, doc); err != nil {
@@ -98,6 +112,9 @@ func (b *Browser) Capture(ctx context.Context, pageURL string, opts Options) (*S
 	}
 	snap.HTML = out.Bytes()
 	snap.HTMLBytes = len(snap.HTML)
+	if snap.HTMLBytes+fetcher.bytes > maxSnapshotBytes {
+		return nil, ErrTooLarge
+	}
 	snap.Assets = fetcher.sortedAssets()
 	snap.Failures = append([]Failure{}, fetcher.failures...)
 	snap.TotalBytes = snap.HTMLBytes + fetcher.bytes

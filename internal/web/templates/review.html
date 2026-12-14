@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  {{template "head"}}
+  <title>{{.Title}} · Snapshot &amp; Comment</title>
+</head>
+<body>
+  <header class="review-header">
+    <h1>{{.Title}}</h1>
+    <p class="source">
+      {{if .FrameURL}}Snapshot of{{else}}Review of{{end}}
+      <a href="{{.SourceURL}}" target="_blank" rel="noopener noreferrer">{{.SourceURL}}</a>
+      {{if not .CapturedAt.IsZero}}
+        · captured <time datetime="{{.CapturedAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.CapturedAt.Format "2 Jan 2006, 15:04 MST"}}</time>
+      {{end}}
+    </p>
+  </header>
+
+  <main id="review" data-review-id="{{.ID}}" data-status="{{.Status}}">
+    {{if .FrameURL}}
+      <iframe id="snapshot" class="snapshot" title="Snapshot of the page"
+              sandbox="allow-scripts" referrerpolicy="no-referrer" src="{{.FrameURL}}"></iframe>
+    {{else if eq .Status "failed"}}
+      <section class="notice failed" role="alert">
+        <h2>The page could not be captured</h2>
+        <p>{{.Error}}</p>
+        <p><a href="/">Try another address</a></p>
+      </section>
+    {{else}}
+      <section class="notice" role="status">
+        <h2>Capturing the page…</h2>
+        <p>This usually takes under half a minute. The page will appear here when it is ready.</p>
+      </section>
+    {{end}}
+  </main>
+  <script type="module" src="/static/dist/review.js"></script>
+</body>
+</html>

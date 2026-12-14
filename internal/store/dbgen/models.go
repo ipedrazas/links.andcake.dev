@@ -10,6 +10,45 @@ import (
 	"github.com/google/uuid"
 )
 
+type Asset struct {
+	Hash        string
+	ContentType string
+	ByteSize    int64
+	StorageKey  string
+	CreatedAt   time.Time
+}
+
+type Review struct {
+	ID                uuid.UUID
+	OwnerID           uuid.UUID
+	Title             string
+	SourceUrl         string
+	CurrentSnapshotID *uuid.UUID
+	DisabledAt        *time.Time
+	CreatedAt         time.Time
+}
+
+type Snapshot struct {
+	ID          uuid.UUID
+	ReviewID    uuid.UUID
+	Version     int32
+	Status      string
+	Mode        string
+	Error       *string
+	FinalUrl    *string
+	ContentHash *string
+	StorageKey  *string
+	ByteSize    *int64
+	CapturedAt  *time.Time
+	AcceptedAt  *time.Time
+	CreatedAt   time.Time
+}
+
+type SnapshotAsset struct {
+	SnapshotID uuid.UUID
+	AssetHash  string
+}
+
 type User struct {
 	ID          uuid.UUID
 	Email       string

@@ -7,11 +7,14 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"net/http"
+	"net"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
+	cdpio "github.com/chromedp/cdproto/io"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
@@ -43,20 +46,37 @@ const (
 type Browser struct {
 	allocCtx context.Context
 	cancel   context.CancelFunc
-
-	// HTTPClient downloads a page's assets. Leave it nil for a default
-	// client; set it to control how the capture reaches the network.
-	HTTPClient *http.Client
-
-	uaOnce    sync.Once
-	userAgent string
 }
 
-// Connect attaches to a Chrome that exposes the DevTools protocol at url,
-// for example ws://127.0.0.1:9222.
-func Connect(ctx context.Context, url string) *Browser {
-	allocCtx, cancel := remote.NewAllocator(ctx, url)
-	return &Browser{allocCtx: allocCtx, cancel: cancel}
+// Connect attaches to a Chrome that exposes the DevTools protocol at rawURL,
+// for example ws://127.0.0.1:9222 or ws://chrome:9222.
+func Connect(ctx context.Context, rawURL string) (*Browser, error) {
+	resolved, err := resolveHost(ctx, rawURL)
+	if err != nil {
+		return nil, err
+	}
+	allocCtx, cancel := remote.NewAllocator(ctx, resolved)
+	return &Browser{allocCtx: allocCtx, cancel: cancel}, nil
+}
+
+// resolveHost replaces a hostname in a DevTools URL with its IP address.
+// Chrome refuses DevTools requests whose Host header is a name other than
+// localhost, which is what a Docker service name would be.
+func resolveHost(ctx context.Context, rawURL string) (string, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", fmt.Errorf("parse browser URL: %w", err)
+	}
+	host := u.Hostname()
+	if host == "localhost" || net.ParseIP(host) != nil {
+		return rawURL, nil
+	}
+	addrs, err := net.DefaultResolver.LookupHost(ctx, host)
+	if err != nil || len(addrs) == 0 {
+		return "", fmt.Errorf("resolve browser host %q: %w", host, err)
+	}
+	u.Host = net.JoinHostPort(addrs[0], u.Port())
+	return u.String(), nil
 }
 
 // Close releases the connection.
@@ -84,8 +104,10 @@ type Shots struct {
 
 // tab is one browser tab with request tracking switched on.
 type tab struct {
-	ctx    context.Context
-	cancel context.CancelFunc
+	ctx     context.Context
+	cancel  context.CancelFunc
+	frameID cdp.FrameID
+	status  int // HTTP status of the main document, 0 if unknown
 
 	mu       sync.Mutex
 	inflight map[network.RequestID]struct{}
@@ -135,14 +157,6 @@ func (b *Browser) newTab() (*tab, error) {
 	if _, err := chromedp.Call(ctx, network.Enable, network.EnableParams{}); err != nil {
 		return fail(err)
 	}
-	// Asset downloads send the browser's own user agent, unchanged. Overriding
-	// it was tried in the spike and made things worse: the override disagrees
-	// with the other headers Chrome sends, and sites answered with bot checks.
-	b.uaOnce.Do(func() {
-		if ua, err := eval[string](ctx, "navigator.userAgent"); err == nil {
-			b.userAgent = ua
-		}
-	})
 	if err := chromedp.Do(ctx, chromedp.EmulateViewport(viewportWidth, viewportHeight)); err != nil {
 		return fail(err)
 	}
@@ -185,11 +199,15 @@ func (t *tab) waitIdle(limit time.Duration) (settled bool) {
 func (t *tab) settle(url string) (warnings []string, err error) {
 	navCtx, cancel := context.WithTimeout(t.ctx, navigateTimeout)
 	defer cancel()
-	if err := chromedp.Do(navCtx, chromedp.Navigate(url)); err != nil {
-		if !errors.Is(err, context.DeadlineExceeded) {
+	resp, err := chromedp.Run(navCtx, chromedp.NavigateResponse(url))
+	if err != nil {
+		if !errors.Is(err, context.DeadlineExceeded) || t.ctx.Err() != nil {
 			return nil, fmt.Errorf("navigate: %w", err)
 		}
 		warnings = append(warnings, "load event did not fire within "+navigateTimeout.String())
+	}
+	if resp != nil {
+		t.status = int(resp.Status)
 	}
 
 	warnings = append(warnings, t.render()...)
@@ -249,6 +267,7 @@ func (t *tab) waitOutBotCheck() (blocked bool, warnings []string) {
 			continue
 		}
 		warnings = append(warnings, "waited for a bot check to pass")
+		t.status = 0 // the error status belonged to the check, not to this page
 		return false, append(warnings, t.render()...)
 	}
 	return true, nil
@@ -325,4 +344,69 @@ func (t *tab) serialize() (serialized, error) {
 		return serialized{}, fmt.Errorf("serialise page: %w", err)
 	}
 	return s, nil
+}
+
+// download fetches a URL through the browser, so it travels the same network
+// path as the page itself (and through the same egress proxy), with the
+// browser's cookies and headers.
+func (t *tab) download(ctx context.Context, rawURL string) ([]byte, string, error) {
+	// The tab's context carries the browser session; ctx carries the caller's
+	// deadline. Honour whichever ends first.
+	callCtx, cancel := context.WithCancel(t.ctx)
+	defer cancel()
+	stop := context.AfterFunc(ctx, cancel)
+	defer stop()
+
+	res, err := chromedp.Call(callCtx, network.LoadNetworkResource, network.LoadNetworkResourceParams{
+		FrameID: t.frameID,
+		URL:     rawURL,
+		Options: &network.LoadNetworkResourceOptions{IncludeCredentials: true},
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	resource := res.Resource
+	if resource == nil {
+		return nil, "", errors.New("browser returned no resource")
+	}
+	if !resource.Success {
+		if resource.HTTPStatusCode != 0 {
+			return nil, "", fmt.Errorf("status %d", int(resource.HTTPStatusCode))
+		}
+		return nil, "", fmt.Errorf("network error %s", resource.NetErrorName)
+	}
+	defer chromedp.Call(callCtx, cdpio.Close, cdpio.CloseParams{Handle: resource.Stream}) //nolint:errcheck // best effort
+
+	var data []byte
+	for {
+		chunk, err := chromedp.Call(callCtx, cdpio.Read, cdpio.ReadParams{Handle: resource.Stream, Size: 1 << 20})
+		if err != nil {
+			return nil, "", fmt.Errorf("read response: %w", err)
+		}
+		data = append(data, chunk.Data...)
+		if len(data) > maxAssetBytes {
+			return nil, "", errors.New("asset too large")
+		}
+		if chunk.EOF {
+			break
+		}
+	}
+
+	contentType := ""
+	for name, value := range resource.Headers {
+		if strings.EqualFold(name, "content-type") {
+			contentType, _ = value.(string)
+		}
+	}
+	return data, contentType, nil
+}
+
+// useMainFrame records which frame downloads are made on behalf of.
+func (t *tab) useMainFrame() error {
+	tree, err := chromedp.Call(t.ctx, page.GetFrameTree, cdp.Empty{})
+	if err != nil {
+		return fmt.Errorf("get frame tree: %w", err)
+	}
+	t.frameID = tree.FrameTree.Frame.ID
+	return nil
 }

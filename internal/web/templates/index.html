@@ -1,16 +1,23 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="robots" content="noindex">
+  {{template "head"}}
   <title>Snapshot &amp; Comment</title>
 </head>
 <body>
-  <main>
+  <main class="start">
     <h1>Snapshot &amp; Comment</h1>
-    <p id="status">Loading…</p>
+    <p>Paste the address of a public web page. We take a frozen copy of it that you and the people you invite can comment on.</p>
+    <form method="post" action="/reviews">
+      <label for="url">Page address</label>
+      <div class="row">
+        <input id="url" name="url" type="url" inputmode="url" required autofocus
+               placeholder="https://example.com/a-blog-post" value="{{.URL}}"
+               {{if .Error}}aria-invalid="true" aria-describedby="url-error"{{end}}>
+        <button type="submit">Create review</button>
+      </div>
+      {{if .Error}}<p id="url-error" class="error" role="alert">{{.Error}}</p>{{end}}
+    </form>
   </main>
-  <script type="module" src="/static/dist/review.js"></script>
 </body>
 </html>

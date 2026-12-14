@@ -1,0 +1,26 @@
+# Additions for end-to-end tests. Used together with compose.yaml by
+# `task test:e2e`; never in production.
+services:
+  # A small site to capture, so tests do not depend on the internet.
+  fixture:
+    image: busybox:stable
+    command: ["httpd", "-f", "-p", "80", "-h", "/www"]
+    volumes:
+      - ./e2e/fixture:/www:ro
+    networks:
+      default:
+        # A name with a dot in it: the app turns away single-label hosts.
+        aliases: [fixture.test]
+
+  egress:
+    environment:
+      # The fixture has a private address, which the proxy would refuse.
+      EGRESS_ALLOW_HOSTS: fixture.test
+    depends_on: [fixture]
+
+  server:
+    environment:
+      # The test browser runs inside Docker and reaches the server by its
+      # service name, so pages must name the origins that way.
+      APP_ORIGIN: http://server:8080
+      SNAPSHOT_ORIGIN: http://server:8081

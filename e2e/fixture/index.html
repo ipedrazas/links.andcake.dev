@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fixture post</title>
+<link rel="stylesheet" href="/style.css">
+<script>document.documentElement.dataset.scriptRan = "yes";</script>
+<script src="/app.js"></script>
+</head>
+<body onload="window.loaded = true">
+<h1>Fixture heading</h1>
+<p id="first">The quick brown fox jumps over the lazy dog.</p>
+<p><a id="js-link" href="javascript:alert(1)">script link</a> <a id="out" href="/other.html">another page</a></p>
+<img id="dot" src="/dot.png" alt="a dot" width="1" height="1" onerror="window.failed = true">
+<iframe src="/other.html"></iframe>
+<div style="height: 3000px"></div>
+<p id="last">The end of a long page.</p>
+<script>document.getElementById("first").append(" Added by a script before capture.");</script>
+</body>
+</html>

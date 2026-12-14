@@ -102,25 +102,11 @@ func startChrome(t *testing.T, hostPorts ...int) *Browser {
 		t.Fatalf("get chrome endpoint: %v", err)
 	}
 
-	browser := Connect(ctx, endpoint)
-	t.Cleanup(browser.Close)
-
-	// The fixture site is named as the container sees it. Asset downloads run
-	// in this process, where that name does not resolve, so send them to
-	// loopback instead.
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	browser.HTTPClient = &http.Client{
-		Timeout: 10 * time.Second,
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				_, port, err := net.SplitHostPort(addr)
-				if err != nil {
-					return nil, err
-				}
-				return dialer.DialContext(ctx, network, net.JoinHostPort("127.0.0.1", port))
-			},
-		},
+	browser, err := Connect(ctx, endpoint)
+	if err != nil {
+		t.Fatalf("connect to chrome: %v", err)
 	}
+	t.Cleanup(browser.Close)
 	return browser
 }
 
@@ -215,7 +201,10 @@ func TestCaptureFreezesAPage(t *testing.T) {
 }
 
 func TestCaptureRejectsNonHTTPURLs(t *testing.T) {
-	browser := Connect(t.Context(), "ws://127.0.0.1:1") // never dialled
+	browser, err := Connect(t.Context(), "ws://127.0.0.1:1") // never dialled
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer browser.Close()
 	for _, bad := range []string{"file:///etc/passwd", "javascript:alert(1)", "chrome://version", "not a url", "http://"} {
 		if _, err := browser.Capture(t.Context(), bad, Options{}); err == nil {

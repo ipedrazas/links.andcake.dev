@@ -1,4 +1,4 @@
-// Command worker runs background jobs.
+// Command worker runs background jobs: at present, page captures.
 package main
 
 import (
@@ -10,8 +10,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ipedrazas/links.andcake.dev/internal/capture"
 	"github.com/ipedrazas/links.andcake.dev/internal/config"
 	"github.com/ipedrazas/links.andcake.dev/internal/jobs"
+	"github.com/ipedrazas/links.andcake.dev/internal/objectstore"
+	"github.com/ipedrazas/links.andcake.dev/internal/reviews"
 	"github.com/ipedrazas/links.andcake.dev/internal/store"
 )
 
@@ -27,7 +30,7 @@ func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	cfg, err := config.Load()
+	cfg, err := config.Load("database", "worker", "objectstore")
 	if err != nil {
 		return err
 	}
@@ -37,12 +40,28 @@ func run(logger *slog.Logger) error {
 	}
 	defer pool.Close()
 
-	client, err := jobs.NewWorkerClient(pool, logger)
-	if err != nil {
-		return fmt.Errorf("create queue client: %w", err)
+	objects := objectstore.New(cfg.ObjectStore)
+	if cfg.CreateBucket {
+		if err := objects.EnsureBucket(ctx); err != nil {
+			return err
+		}
 	}
-	if err := client.Start(ctx); err != nil {
-		return fmt.Errorf("start queue client: %w", err)
+
+	// The browser connection must outlive ctx, so jobs that are finishing
+	// during shutdown can still use it.
+	browser, err := capture.Connect(context.WithoutCancel(ctx), cfg.ChromeURL)
+	if err != nil {
+		return err
+	}
+	defer browser.Close()
+
+	capturer := reviews.NewCapturer(pool, browser, objects, logger)
+	runner, err := jobs.NewRunner(pool, capturer, logger)
+	if err != nil {
+		return fmt.Errorf("create job runner: %w", err)
+	}
+	if err := runner.Start(ctx); err != nil {
+		return fmt.Errorf("start job runner: %w", err)
 	}
 	logger.Info("worker started")
 
@@ -52,8 +71,8 @@ func run(logger *slog.Logger) error {
 	// Give running jobs a moment to finish before the process exits.
 	stopCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := client.Stop(stopCtx); err != nil {
-		return fmt.Errorf("stop queue client: %w", err)
+	if err := runner.Stop(stopCtx); err != nil {
+		return fmt.Errorf("stop job runner: %w", err)
 	}
 	return nil
 }

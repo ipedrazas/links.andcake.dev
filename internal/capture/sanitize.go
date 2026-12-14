@@ -108,7 +108,7 @@ func (r *rewriter) prefetch(doc *html.Node) {
 			}
 			seen[abs] = true
 			target, _ := splitFragment(abs)
-			wg.Go(func() { r.fetcher.get(r.ctx, target, r.base.String(), nil) })
+			wg.Go(func() { r.fetcher.get(r.ctx, target, nil) })
 		}
 	})
 	wg.Wait()
@@ -129,7 +129,7 @@ func (r *rewriter) rewrite(doc *html.Node) {
 			if abs, ok := r.absolute(value); ok {
 				var target string
 				target, fragment = splitFragment(abs)
-				name = r.fetcher.get(r.ctx, target, r.base.String(), nil)
+				name = r.fetcher.get(r.ctx, target, nil)
 			}
 			switch {
 			case name != "":
@@ -171,7 +171,7 @@ func (r *rewriter) css(css string) string {
 		if !ok {
 			return blankURL
 		}
-		if name := r.fetcher.get(r.ctx, abs, r.base.String(), nil); name != "" {
+		if name := r.fetcher.get(r.ctx, abs, nil); name != "" {
 			return assetDir + name
 		}
 		return blankURL

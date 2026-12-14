@@ -2,6 +2,9 @@ package capture
 
 import (
 	"bytes"
+	"context"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -32,6 +35,24 @@ func assetServer(t *testing.T) *httptest.Server {
 	return server
 }
 
+// httpDownload stands in for the browser: it fetches with Go's HTTP client.
+func httpDownload(ctx context.Context, rawURL string) ([]byte, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close() //nolint:errcheck // test helper
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", fmt.Errorf("status %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(resp.Body)
+	return data, resp.Header.Get("Content-Type"), err
+}
+
 // freeze runs the HTML through the same cleaning a capture applies.
 func freeze(t *testing.T, base, page string) (string, *fetcher) {
 	t.Helper()
@@ -43,7 +64,7 @@ func freeze(t *testing.T, base, page string) (string, *fetcher) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := newFetcher(nil, "test-agent")
+	f := newFetcher(httpDownload)
 	(&rewriter{ctx: t.Context(), base: baseURL, fetcher: f}).process(doc)
 
 	var out bytes.Buffer
@@ -177,6 +198,9 @@ func TestRewriteCSS(t *testing.T) {
 		{"fragment kept", `a{filter:url(#blur)}`, `a{filter:url(#blur)}`},
 		{"several", `@font-face{src:url(a.woff2) format("woff2"),url(a.woff)}`, `@font-face{src:url("X(a.woff2)") format("woff2"),url("X(a.woff)")}`},
 		{"no urls", `a{color:red}`, `a{color:red}`},
+		{"font-display optional", `@font-face{font-display: optional;src:url(a.woff2)}`, `@font-face{font-display: swap;src:url("X(a.woff2)")}`},
+		{"font-display fallback", `@font-face{FONT-DISPLAY:fallback}`, `@font-face{FONT-DISPLAY:swap}`},
+		{"font-display block kept", `@font-face{font-display:block}`, `@font-face{font-display:block}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -238,4 +262,41 @@ func TestLooksBlocked(t *testing.T) {
 			t.Errorf("looksBlocked(%q) = %v, want %v", title, got, want)
 		}
 	}
+}
+
+func TestFetcherStopsAtItsLimits(t *testing.T) {
+	// Every URL is a distinct 100-byte asset.
+	download := func(_ context.Context, rawURL string) ([]byte, string, error) {
+		return []byte(fmt.Sprintf("%-100s", rawURL)), "image/png", nil
+	}
+
+	t.Run("number of assets", func(t *testing.T) {
+		f := newFetcher(download)
+		f.maxAssets = 3
+		for i := range 5 {
+			f.get(t.Context(), fmt.Sprintf("https://example.com/%d.png", i), nil)
+		}
+		if !f.tooLarge || len(f.assets) != 3 {
+			t.Errorf("tooLarge = %v with %d assets, want true with 3", f.tooLarge, len(f.assets))
+		}
+	})
+
+	t.Run("total size", func(t *testing.T) {
+		f := newFetcher(download)
+		f.maxBytes = 250
+		for i := range 5 {
+			f.get(t.Context(), fmt.Sprintf("https://example.com/%d.png", i), nil)
+		}
+		if !f.tooLarge || f.bytes > 250 {
+			t.Errorf("tooLarge = %v with %d bytes, want true with at most 250", f.tooLarge, f.bytes)
+		}
+	})
+
+	t.Run("within limits", func(t *testing.T) {
+		f := newFetcher(download)
+		f.get(t.Context(), "https://example.com/a.png", nil)
+		if f.tooLarge {
+			t.Error("tooLarge set for one small asset")
+		}
+	})
 }
