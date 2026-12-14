@@ -132,3 +132,168 @@ button.secondary {
 }
 
 .preview-bar p { margin: 0; }
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---- A live review: the page with its comments beside it ---- */
+
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 21rem;
+  align-items: start;
+}
+
+.page { position: relative; }
+
+.comment-button {
+  position: absolute;
+  z-index: 2;
+  padding: 0.35rem 0.75rem;
+  font-size: 0.9rem;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 30%);
+}
+
+.panel {
+  align-self: stretch;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+}
+
+.panel-head, .panel-toggle { display: none; }
+
+.panel-empty {
+  margin: 0;
+  padding: 1rem;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+/* Each card is placed level with its passage by the script. */
+.threads { position: relative; }
+
+.thread {
+  position: absolute;
+  left: 0.6rem;
+  right: 0.6rem;
+  margin: 0;
+  padding: 0.6rem 0.75rem;
+  font-size: 0.9rem;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+  transition: top 0.15s ease, box-shadow 0.15s ease;
+}
+
+.thread.focused, .thread.composer {
+  border-color: var(--accent);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 18%);
+}
+
+.thread.composer { cursor: default; }
+
+.thread .quote {
+  display: -webkit-box;
+  margin: 0 0 0.4rem;
+  padding-left: 0.5rem;
+  overflow: hidden;
+  color: var(--muted);
+  border-left: 3px solid #ffd54f;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+
+.thread .lost { display: none; margin: 0 0 0.4rem; color: var(--error); }
+.thread[data-anchored="false"] .lost { display: block; }
+.thread[data-anchored="false"] .quote { border-left-color: var(--line); }
+
+.comment .meta { margin: 0; }
+.comment .meta time { font-size: 0.8rem; color: var(--muted); }
+.comment .body { margin: 0.1rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.composer textarea {
+  display: block;
+  width: 100%;
+  margin-bottom: 0.5rem;
+  padding: 0.45rem 0.55rem;
+  font: inherit;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  resize: vertical;
+}
+
+.composer button { padding: 0.4rem 0.8rem; }
+
+@media (prefers-reduced-motion: reduce) {
+  .thread, .panel { transition: none; }
+}
+
+/* On narrow screens the comments are a drawer over the foot of the page. */
+@media (max-width: 899px) {
+  .workspace { display: block; }
+
+  .panel {
+    position: fixed;
+    inset: auto 0 0 0;
+    z-index: 3;
+    max-height: 70vh;
+    overflow-y: auto;
+    border-top: 1px solid var(--line);
+    border-left: 0;
+    border-radius: 12px 12px 0 0;
+    box-shadow: 0 -4px 20px rgb(0 0 0 / 25%);
+    visibility: hidden;
+    transform: translateY(100%);
+    transition: transform 0.2s ease, visibility 0.2s;
+  }
+
+  .panel.open { visibility: visible; transform: none; }
+
+  .panel-head {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.6rem 0.75rem;
+    background: var(--panel);
+  }
+
+  .panel-head h2 { margin: 0; font-size: 1rem; }
+  .panel-head button { padding: 0.3rem 0.7rem; }
+
+  .threads { padding: 0 0.6rem 0.6rem; }
+  .thread { position: static; margin-bottom: 0.5rem; }
+
+  .panel-toggle {
+    position: fixed;
+    right: 1rem;
+    bottom: 1rem;
+    z-index: 2;
+    display: block;
+    border-radius: 999px;
+    box-shadow: 0 2px 10px rgb(0 0 0 / 35%);
+  }
+
+  .panel-toggle .count {
+    display: inline-block;
+    min-width: 1.4em;
+    margin-left: 0.25rem;
+    padding: 0 0.35em;
+    color: #1a56c4;
+    background: #fff;
+    border-radius: 999px;
+  }
+}

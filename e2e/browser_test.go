@@ -103,3 +103,45 @@ func TestReviewScreenInABrowser(t *testing.T) {
 		 document.getElementById("accept") === null &&
 		 document.querySelector("iframe#snapshot")?.dataset.sized === "true"`)
 }
+
+// browserTab is a tab in the test browser, for tests with many steps.
+type browserTab struct{ ctx context.Context }
+
+func openBrowserTab(t *testing.T) *browserTab {
+	t.Helper()
+	alloc, cancelAlloc := remote.NewAllocator(context.Background(), env(t, "BROWSER_URL"))
+	t.Cleanup(cancelAlloc)
+	tab, cancelTab := chromedp.NewContext(alloc)
+	t.Cleanup(cancelTab)
+	ctx, cancel := context.WithTimeout(tab, 5*time.Minute)
+	t.Cleanup(cancel)
+	return &browserTab{ctx: ctx}
+}
+
+func (tab *browserTab) viewport(t *testing.T, width, height int64) {
+	t.Helper()
+	if err := chromedp.Do(tab.ctx, chromedp.EmulateViewport(width, height)); err != nil {
+		t.Fatalf("set viewport: %v", err)
+	}
+}
+
+func (tab *browserTab) navigate(t *testing.T, address string) {
+	t.Helper()
+	if err := chromedp.Do(tab.ctx, chromedp.Navigate(address)); err != nil {
+		t.Fatalf("open %s: %v", address, err)
+	}
+}
+
+// waitFor polls a JavaScript condition in the page until it is true.
+func (tab *browserTab) waitFor(t *testing.T, what, condition string) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		if ok, err := chromedp.Run(tab.ctx, chromedp.Evaluate[bool](condition)); err == nil && ok {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	html, _ := chromedp.Run(tab.ctx, chromedp.Evaluate[string](`document.querySelector("main")?.outerHTML ?? document.documentElement.outerHTML`))
+	t.Fatalf("timed out waiting for %s. Page:\n%s", what, html)
+}

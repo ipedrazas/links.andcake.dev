@@ -102,6 +102,9 @@ tasks:
       BROWSER_URL: 'ws://127.0.0.1:{{.CHROME_PORT | default "9222"}}'
     cmds:
       - "{{.E2E_COMPOSE}} up --build --detach --wait"
+      # The test browser remembers where the server was; after a rebuild the
+      # server may have moved.
+      - "{{.E2E_COMPOSE}} restart browser"
       - go test -count=1 -tags=e2e ./e2e/...
 
   test:e2e:logs:
