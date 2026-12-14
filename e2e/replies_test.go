@@ -227,9 +227,17 @@ func TestCommentsAPI(t *testing.T) {
 // ---- In a browser -------------------------------------------------------
 
 // highlighted reports whether a line of the comment fixture is painted with
-// a highlight. The frame's document is out of the page's reach, so this
-// looks at the pixels.
+// the highlight of an open thread.
 func (tab *browserTab) highlighted(t *testing.T, line int) bool {
+	t.Helper()
+	return tab.highlight(t, line) == "open"
+}
+
+// highlight reports how a line of the comment fixture is painted: "open"
+// for the yellow or orange of an open thread, "resolved" for the grey of a
+// resolved one, or "none". The frame's document is out of the page's reach,
+// so this looks at the pixels.
+func (tab *browserTab) highlight(t *testing.T, line int) string {
 	t.Helper()
 	x, y := tab.line(t, line, 1)
 	shot, err := chromedp.Call(tab.ctx, page.CaptureScreenshot, page.CaptureScreenshotParams{
@@ -243,18 +251,29 @@ func (tab *browserTab) highlighted(t *testing.T, line int) bool {
 		t.Fatalf("decode screenshot: %v", err)
 	}
 	bounds := img.Bounds()
-	tinted := 0
+	tinted, grey := 0, 0
 	for py := bounds.Min.Y; py < bounds.Max.Y; py++ {
 		for px := bounds.Min.X; px < bounds.Max.X; px++ {
 			// A highlight is yellow or orange on the fixture's white page:
 			// plenty of red, little blue.
-			r, _, b, _ := img.At(px, py).RGBA()
-			if r>>8 > 220 && b>>8 < 200 {
+			// The muted highlight of a resolved thread is a light grey.
+			r, g, b, _ := img.At(px, py).RGBA()
+			switch {
+			case r>>8 > 220 && b>>8 < 200:
 				tinted++
+			case r == g && g == b && r>>8 > 200 && r>>8 < 250:
+				grey++
 			}
 		}
 	}
-	return tinted*3 > bounds.Dx()*bounds.Dy()
+	switch area := bounds.Dx() * bounds.Dy(); {
+	case tinted*3 > area:
+		return "open"
+	case grey*3 > area:
+		return "resolved"
+	default:
+		return "none"
+	}
 }
 
 // do runs a script in the page for its effect.

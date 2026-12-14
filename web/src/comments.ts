@@ -19,8 +19,10 @@ type Comment = {
 
 type Thread = {
   id: string;
+  author_id: string;
   target: Target;
   status: string;
+  resolved?: { by: { id: string; name: string }; at: string };
   created_at: string;
   comments: Comment[];
 };
@@ -30,19 +32,20 @@ type Draft = { target: Target; top: number };
 /** What a change to a thread came to: the thread as it now stands (null if it is gone), or what went wrong. */
 type Outcome = { thread: Thread | null } | { error: string };
 
-export type Session = { reviewId: string; snapshotId: string; userId: string };
+export type Session = { reviewId: string; snapshotId: string; userId: string; ownerId: string };
 
 /** Space left between two cards in the panel, in pixels. */
 const GAP = 8;
 const DRAFT_ID = "draft";
 
-export function startComments(frame: HTMLIFrameElement, { reviewId, snapshotId, userId }: Session): void {
+export function startComments(frame: HTMLIFrameElement, { reviewId, snapshotId, userId, ownerId }: Session): void {
   const page = mustFind("page");
   const panel = mustFind("panel");
   const list = mustFind("threads");
   const button = mustFind("comment-button") as HTMLButtonElement;
   const toggle = mustFind("panel-toggle") as HTMLButtonElement;
   const count = mustFind("thread-count");
+  const showResolved = mustFind("show-resolved") as HTMLInputElement;
   const narrow = window.matchMedia("(max-width: 899px)");
 
   let threads: Thread[] = [];
@@ -64,21 +67,30 @@ export function startComments(frame: HTMLIFrameElement, { reviewId, snapshotId, 
 
   function sendThreads(): void {
     if (!agentReady || !loaded) return;
-    post({ type: "threads", threads: threads.map(({ id, target }) => ({ id, target })) });
+    post({
+      type: "threads",
+      threads: shown().map((thread) => ({ id: thread.id, target: thread.target, resolved: isResolved(thread) })),
+    });
     post({ type: "focus", id: focused });
   }
 
   // ---- Drawing ---------------------------------------------------------
 
+  /** The threads on show: the open ones and, if asked for, the resolved. */
+  function shown(): Thread[] {
+    return threads.filter((thread) => showResolved.checked || !isResolved(thread));
+  }
+
   function render(): void {
-    const wanted = new Set(threads.map((thread) => thread.id));
+    const visible = shown();
+    const wanted = new Set(visible.map((thread) => thread.id));
     for (const [id, card] of cards) {
       if (id !== DRAFT_ID && !wanted.has(id)) {
         card.remove();
         cards.delete(id);
       }
     }
-    for (const thread of threads) {
+    for (const thread of visible) {
       if (!cards.has(thread.id)) {
         const card = threadCard(thread);
         resized.observe(card);
@@ -86,7 +98,7 @@ export function startComments(frame: HTMLIFrameElement, { reviewId, snapshotId, 
         list.append(card);
       }
     }
-    for (const thread of threads) {
+    for (const thread of visible) {
       const card = cards.get(thread.id);
       const anchor = anchors.get(thread.id);
       if (!card) continue;
@@ -95,8 +107,11 @@ export function startComments(frame: HTMLIFrameElement, { reviewId, snapshotId, 
       card.dataset["anchored"] = anchor ? String(anchor.found) : "pending";
       card.dataset["anchorTop"] = anchor?.found ? String(Math.round(anchor.top)) : "";
     }
-    count.textContent = String(threads.length);
-    mustFind("panel-empty").hidden = threads.length > 0 || draft !== null || !loaded;
+    const resolved = threads.filter(isResolved).length;
+    count.textContent = String(threads.length - resolved);
+    mustFind("resolved-count").textContent = String(resolved);
+    mustFind("resolved-toggle").hidden = resolved === 0;
+    mustFind("panel-empty").hidden = visible.length > 0 || draft !== null || !loaded;
     layout();
   }
 
@@ -108,10 +123,13 @@ export function startComments(frame: HTMLIFrameElement, { reviewId, snapshotId, 
   function layout(): void {
     type Item = { id: string; card: HTMLElement; ideal: number };
     const items: Item[] = [];
+    // Anything above the list in the panel pushes the list down the page.
+    const offset = narrow.matches ? 0 : list.getBoundingClientRect().top - frame.getBoundingClientRect().top;
     for (const [id, card] of cards) {
       const anchor = anchors.get(id);
       // Threads whose passage was not found go first, at the top.
-      const ideal = id === DRAFT_ID ? (draft?.top ?? 0) : anchor?.found ? anchor.top : 0;
+      const top = id === DRAFT_ID ? (draft?.top ?? 0) : anchor?.found ? anchor.top : 0;
+      const ideal = Math.max(top - offset, 0);
       items.push({ id, card, ideal });
     }
     const createdAt = (id: string): string => threads.find((thread) => thread.id === id)?.created_at ?? "";
@@ -157,6 +175,14 @@ export function startComments(frame: HTMLIFrameElement, { reviewId, snapshotId, 
     lost.textContent = "This passage could not be found on the page.";
     card.append(quote, lost);
 
+    const resolved = isResolved(thread);
+    card.classList.toggle("resolved", resolved);
+    if (thread.resolved) {
+      const note = element("p", "resolution");
+      note.textContent = `Resolved by ${thread.resolved.by.name} · ${formatTime(thread.resolved.at)}`;
+      card.append(note);
+    }
+
     for (const comment of thread.comments) card.append(commentBlock(thread.id, comment));
 
     const reply = linkButton("Reply", "reply-open");
@@ -172,7 +198,28 @@ export function startComments(frame: HTMLIFrameElement, { reviewId, snapshotId, 
       reply.replaceWith(form);
       form.querySelector("textarea")?.focus({ preventScroll: true });
     });
-    card.append(reply);
+    const foot = element("div", "thread-actions");
+    // A resolved thread is settled: it takes no replies until reopened.
+    if (!resolved) foot.append(reply);
+    // The server decides who may; this only hides a control it would refuse.
+    if (userId === thread.author_id || userId === ownerId) {
+      const settle = linkButton(resolved ? "Reopen" : "Resolve", resolved ? "reopen" : "resolve");
+      const problem = element("p", "error");
+      problem.setAttribute("role", "alert");
+      problem.hidden = true;
+      settle.addEventListener("click", () => {
+        settle.disabled = true;
+        const action = resolved ? "reopen" : "resolve";
+        void change(thread.id, "POST", `/api/threads/${thread.id}/${action}`).then((failure) => {
+          if (failure === null) return;
+          problem.textContent = failure;
+          problem.hidden = false;
+          settle.disabled = false;
+        });
+      });
+      foot.append(settle, problem);
+    }
+    card.append(foot);
 
     const choose = (): void => focus(thread.id, true);
     card.addEventListener("click", (event) => {
@@ -334,11 +381,11 @@ export function startComments(frame: HTMLIFrameElement, { reviewId, snapshotId, 
 
     cards.get(id)?.remove();
     cards.delete(id);
-    if (!updated) {
+    if (!shown().some((thread) => thread.id === id)) {
       anchors.delete(id);
       if (focused === id) focused = null;
-      sendThreads(); // takes the highlight off the page
     }
+    sendThreads(); // the highlight may have gone, or changed its look
     render();
   }
 
@@ -368,6 +415,12 @@ export function startComments(frame: HTMLIFrameElement, { reviewId, snapshotId, 
     panel.classList.toggle("open", open);
     toggle.setAttribute("aria-expanded", String(open));
   }
+
+  showResolved.addEventListener("change", () => {
+    if (focused && !shown().some((thread) => thread.id === focused)) focused = null;
+    sendThreads();
+    render();
+  });
 
   toggle.addEventListener("click", () => setPanelOpen(!panel.classList.contains("open")));
   mustFind("panel-close").addEventListener("click", () => setPanelOpen(false));
@@ -550,6 +603,10 @@ function element(tag: string, className = ""): HTMLElement {
   const created = document.createElement(tag);
   if (className) created.className = className;
   return created;
+}
+
+function isResolved(thread: Thread): boolean {
+  return thread.status === "resolved";
 }
 
 function linkButton(label: string, className: string): HTMLButtonElement {

@@ -22,14 +22,47 @@ func (e *InvalidInputError) Error() string { return e.Reason }
 
 // Thread is a conversation about one passage of a snapshot.
 type Thread struct {
-	ID        uuid.UUID `json:"id"`
-	Target    Target    `json:"target"`
-	Status    string    `json:"status"`
-	CreatedAt time.Time `json:"created_at"`
+	ID uuid.UUID `json:"id"`
+	// AuthorID is who started the thread. It stays so even if they delete
+	// their comment.
+	AuthorID uuid.UUID `json:"author_id"`
+	Target   Target    `json:"target"`
+	Status   string    `json:"status"`
+	// Resolved says who resolved the thread and when, if it is resolved.
+	Resolved  *Resolution `json:"resolved,omitempty"`
+	CreatedAt time.Time   `json:"created_at"`
 	// Comments are in time order; the first is the one the thread was
 	// started with.
 	Comments []Comment `json:"comments"`
 }
+
+// Resolution is the settling of a thread.
+type Resolution struct {
+	By Author    `json:"by"`
+	At time.Time `json:"at"`
+}
+
+// threadFrom turns a stored thread, with the name and email of whoever
+// resolved it, into the one people see. Its comments are left to the caller.
+func threadFrom(row dbgen.Thread, resolverName, resolverEmail *string) (Thread, error) {
+	var target Target
+	if err := json.Unmarshal(row.Selector, &target); err != nil {
+		return Thread{}, fmt.Errorf("thread %s: stored %w", row.ID, err)
+	}
+	thread := Thread{
+		ID: row.ID, AuthorID: row.AuthorID, Target: target, Status: row.Status,
+		CreatedAt: row.CreatedAt, Comments: []Comment{},
+	}
+	if row.Status == statusResolved && row.ResolvedBy != nil && row.ResolvedAt != nil && resolverEmail != nil {
+		thread.Resolved = &Resolution{
+			By: Author{ID: *row.ResolvedBy, Name: authorName(resolverName, *resolverEmail)},
+			At: *row.ResolvedAt,
+		}
+	}
+	return thread, nil
+}
+
+const statusResolved = "resolved"
 
 // Comment is one message in a thread.
 type Comment struct {
@@ -94,6 +127,8 @@ func authorName(displayName *string, email string) string {
 const (
 	eventThreadCreated  = "thread.created"
 	eventThreadDeleted  = "thread.deleted"
+	eventThreadResolved = "thread.resolved"
+	eventThreadReopened = "thread.reopened"
 	eventCommentCreated = "comment.created"
 	eventCommentEdited  = "comment.edited"
 	eventCommentDeleted = "comment.deleted"
@@ -168,13 +203,12 @@ func (s *Service) CreateThread(ctx context.Context, reviewID, authorID uuid.UUID
 			return err
 		}
 		first, _ := commentFrom(comment, author.DisplayName, author.Email, true)
-		created = &Thread{
-			ID:        thread.ID,
-			Target:    input.Target,
-			Status:    thread.Status,
-			CreatedAt: thread.CreatedAt,
-			Comments:  []Comment{first},
+		made, err := threadFrom(thread, nil, nil)
+		if err != nil {
+			return err
 		}
+		made.Comments = []Comment{first}
+		created = &made
 		return nil
 	})
 	if err != nil {
@@ -208,14 +242,12 @@ func (s *Service) ListThreads(ctx context.Context, reviewID uuid.UUID) (*Threads
 	result := &Threads{SnapshotID: review.Snapshot.ID, Threads: make([]Thread, 0, len(rows))}
 	index := make(map[uuid.UUID]int, len(rows))
 	for _, row := range rows {
-		var target Target
-		if err := json.Unmarshal(row.Selector, &target); err != nil {
-			return nil, fmt.Errorf("thread %s: stored %w", row.ID, err)
+		thread, err := threadFrom(row.Thread, row.ResolverDisplayName, row.ResolverEmail)
+		if err != nil {
+			return nil, err
 		}
-		index[row.ID] = len(result.Threads)
-		result.Threads = append(result.Threads, Thread{
-			ID: row.ID, Target: target, Status: row.Status, CreatedAt: row.CreatedAt, Comments: []Comment{},
-		})
+		index[thread.ID] = len(result.Threads)
+		result.Threads = append(result.Threads, thread)
 	}
 	seen := make(map[uuid.UUID]int, len(rows))
 	for _, row := range comments {

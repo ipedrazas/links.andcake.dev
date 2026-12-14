@@ -1,6 +1,7 @@
 package httpserver
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"mime"
@@ -99,6 +100,24 @@ func (a *App) editComment(w http.ResponseWriter, r *http.Request) {
 	a.json(w, http.StatusOK, thread)
 }
 
+// settleThread returns the handler for resolving or reopening a thread.
+// These requests have no body, so unlike the others they do not have the
+// JSON content type as a barrier; the cross-origin check covers them.
+func (a *App) settleThread(settle func(ctx context.Context, threadID, userID uuid.UUID) (*reviews.Thread, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		threadID, ok := a.pathID(w, r)
+		if !ok {
+			return
+		}
+		thread, err := settle(r.Context(), threadID, a.user(r).ID)
+		if err != nil {
+			a.apiError(w, err)
+			return
+		}
+		a.json(w, http.StatusOK, thread)
+	}
+}
+
 // deleteComment answers with the comment's thread as it now stands, or with
 // no content if the thread went with its last comment.
 func (a *App) deleteComment(w http.ResponseWriter, r *http.Request) {
@@ -154,13 +173,14 @@ func (a *App) decode(w http.ResponseWriter, r *http.Request, limit int64, dst an
 // apiError answers an API request that failed.
 func (a *App) apiError(w http.ResponseWriter, err error) {
 	var invalid *reviews.InvalidInputError
+	var forbidden *reviews.ForbiddenError
 	switch {
 	case errors.As(err, &invalid):
 		a.jsonError(w, http.StatusUnprocessableEntity, invalid.Reason)
 	case errors.Is(err, reviews.ErrNotFound):
 		a.jsonError(w, http.StatusNotFound, notFoundMessage)
-	case errors.Is(err, reviews.ErrForbidden):
-		a.jsonError(w, http.StatusForbidden, "Only the person who wrote a comment can change it.")
+	case errors.As(err, &forbidden):
+		a.jsonError(w, http.StatusForbidden, forbidden.Reason)
 	case errors.Is(err, reviews.ErrConflict):
 		a.jsonError(w, http.StatusConflict, "The review has changed since this page was loaded. Reload the page and try again.")
 	default:

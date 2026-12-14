@@ -40,7 +40,7 @@
     </section>
   {{end}}
 
-  <main id="review" data-review-id="{{.ID}}" data-snapshot-id="{{.SnapshotID}}" data-user-id="{{.User.ID}}" data-status="{{.Status}}" data-live="{{.Live}}">
+  <main id="review" data-review-id="{{.ID}}" data-snapshot-id="{{.SnapshotID}}" data-user-id="{{.User.ID}}" data-owner-id="{{.OwnerID}}" data-status="{{.Status}}" data-live="{{.Live}}">
     {{if and .FrameURL .Live}}
       <div class="workspace">
         <div id="page" class="page">
@@ -53,6 +53,9 @@
             <h2>Comments</h2>
             <button id="panel-close" class="secondary" type="button">Close</button>
           </div>
+          <label id="resolved-toggle" class="resolved-toggle" hidden>
+            <input id="show-resolved" type="checkbox"> Show resolved (<span id="resolved-count">0</span>)
+          </label>
           <p id="panel-empty" class="panel-empty" hidden>Select text on the page to comment on it.</p>
           <div id="threads" class="threads"></div>
         </aside>

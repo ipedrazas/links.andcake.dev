@@ -40,6 +40,8 @@ type ReviewService interface {
 	Reply(ctx context.Context, threadID, authorID uuid.UUID, body string) (*reviews.Thread, error)
 	EditComment(ctx context.Context, commentID, userID uuid.UUID, body string) (*reviews.Thread, error)
 	DeleteComment(ctx context.Context, commentID, userID uuid.UUID) (*reviews.Thread, error)
+	Resolve(ctx context.Context, threadID, userID uuid.UUID) (*reviews.Thread, error)
+	Reopen(ctx context.Context, threadID, userID uuid.UUID) (*reviews.Thread, error)
 }
 
 // App holds what the app origin's handlers need.
@@ -81,6 +83,8 @@ func (a *App) Handler() (http.Handler, error) {
 	mux.HandleFunc("GET /api/reviews/{id}/threads", a.listThreads)
 	mux.HandleFunc("POST /api/reviews/{id}/threads", a.createThread)
 	mux.HandleFunc("POST /api/threads/{id}/comments", a.replyToThread)
+	mux.HandleFunc("POST /api/threads/{id}/resolve", a.settleThread(a.Reviews.Resolve))
+	mux.HandleFunc("POST /api/threads/{id}/reopen", a.settleThread(a.Reviews.Reopen))
 	mux.HandleFunc("PATCH /api/comments/{id}", a.editComment)
 	mux.HandleFunc("DELETE /api/comments/{id}", a.deleteComment)
 	mux.HandleFunc("POST /dev/user", a.chooseDevUser)
@@ -146,7 +150,9 @@ func (a *App) createReview(w http.ResponseWriter, r *http.Request) {
 }
 
 type reviewPage struct {
-	ID         string
+	ID string
+	// OwnerID is who the review belongs to; they may resolve any thread.
+	OwnerID    string
 	Title      string
 	SourceURL  string
 	Status     string
@@ -174,6 +180,7 @@ func (a *App) showReview(w http.ResponseWriter, r *http.Request) {
 	}
 	page := reviewPage{
 		ID:         review.ID.String(),
+		OwnerID:    review.OwnerID.String(),
 		Title:      review.Title,
 		SourceURL:  review.SourceUrl,
 		Status:     review.Snapshot.Status,

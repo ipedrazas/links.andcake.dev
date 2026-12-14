@@ -37,7 +37,7 @@ reportHeight();
 
 // ---- Highlights --------------------------------------------------------
 
-type Located = { id: string; range: Range | null };
+type Located = { id: string; range: Range | null; resolved: boolean };
 
 let threads: Located[] = [];
 let focused: string | null = null;
@@ -49,6 +49,7 @@ const canHighlight = typeof Highlight !== "undefined" && "highlights" in CSS;
 // any stored position.
 const style = document.createElement("style");
 style.textContent = `
+  ::highlight(sc-resolved) { background-color: rgba(128, 128, 128, 0.22); color: inherit; }
   ::highlight(sc-thread) { background-color: rgba(255, 213, 79, 0.45); color: inherit; }
   ::highlight(sc-focus) { background-color: rgba(255, 160, 0, 0.75); color: inherit; }
   ::highlight(sc-draft) { background-color: rgba(66, 133, 244, 0.35); color: inherit; }
@@ -118,15 +119,18 @@ document.addEventListener("dragstart", (event) => {
 
 function paint(): void {
   if (!canHighlight) return;
+  const settled = new Highlight();
   const all = new Highlight();
+  all.priority = 1;
   const focus = new Highlight();
-  focus.priority = 1;
-  for (const { id, range } of threads) {
-    if (range) (id === focused ? focus : all).add(range);
+  focus.priority = 2;
+  for (const { id, range, resolved } of threads) {
+    if (range) (id === focused ? focus : resolved ? settled : all).add(range);
   }
   const drafting = new Highlight();
-  drafting.priority = 2;
+  drafting.priority = 3;
   if (draft) drafting.add(draft);
+  CSS.highlights.set("sc-resolved", settled);
   CSS.highlights.set("sc-thread", all);
   CSS.highlights.set("sc-focus", focus);
   CSS.highlights.set("sc-draft", drafting);
@@ -170,7 +174,8 @@ window.addEventListener("message", (event: MessageEvent<unknown>) => {
       // A thread whose passage is already known keeps it; finding a passage
       // means reading the whole page's text.
       const known = threads.find((located) => located.id === item["id"]);
-      next.push(known ?? { id: item["id"], range: target ? locate(document.body, target) : null });
+      const range = known ? known.range : target ? locate(document.body, target) : null;
+      next.push({ id: item["id"], range, resolved: item["resolved"] === true });
     }
     threads = next;
     paint();

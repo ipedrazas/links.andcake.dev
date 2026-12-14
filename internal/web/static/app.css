@@ -239,7 +239,19 @@ button.link:hover { text-decoration: underline; }
 .comment-actions, .confirm { display: flex; gap: 0.6rem; align-items: baseline; flex-wrap: wrap; margin-top: 0.15rem; }
 .confirm { font-size: 0.8rem; }
 .confirm .error { flex-basis: 100%; }
-.thread .reply-open { margin-top: 0.5rem; }
+.thread-actions { display: flex; gap: 0.75rem; align-items: baseline; flex-wrap: wrap; margin-top: 0.5rem; }
+.thread-actions .resolve, .thread-actions .reopen { margin-left: auto; }
+.thread-actions .error { flex-basis: 100%; }
+.thread-actions form.composer { flex-basis: 100%; margin-top: 0; }
+
+/* A resolved thread is shown only on request, and looks settled. */
+.thread.resolved { background: var(--panel); border-style: dashed; }
+.thread.resolved .quote { border-left-color: var(--line); }
+.thread.resolved .comment { color: var(--muted); }
+.thread .resolution { margin: 0 0 0.4rem; font-size: 0.8rem; font-weight: 600; color: var(--muted); }
+
+.resolved-toggle { display: block; padding: 0.5rem 0.75rem 0; font-size: 0.85rem; color: var(--muted); cursor: pointer; }
+.resolved-toggle[hidden] { display: none; }
 .thread form.composer { margin-top: 0.4rem; cursor: default; }
 .thread .composer .error { margin: 0 0 0.5rem; }
 
