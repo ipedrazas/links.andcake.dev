@@ -109,6 +109,9 @@ Safety rules that apply from the first capture:
 - Each thread's selector is a W3C Web Annotation target holding a `TextQuoteSelector` (exact text plus about 32 characters either side) and a `TextPositionSelector` (offsets into the document's text content).
 - Resolution tries position first and checks it against the quote, then falls back to quote search. A thread that cannot be anchored is still listed in the panel, marked as orphaned.
 - The anchoring code is Hypothesis's anchoring module, copied in with its BSD-2-Clause notice (decided by the phase 2 spike, `docs/spikes/capture-spike.md`).
+- Highlights are drawn with the CSS Custom Highlight API, not by wrapping text in elements as Hypothesis does. The snapshot's text is never altered, so stored positions keep their meaning. Browsers without the API (before Chrome 105, Safari 17.2, Firefox 140) show the threads without highlights.
+- The frame is as tall as its page and never scrolls by itself, so a passage's distance from the top of the frame is also where its thread goes in the panel.
+- A passage found by searching for its quote is accepted if the text matches exactly, or if the match scores at least 0.7 on Hypothesis's scale. A weaker match is treated as not found: a highlight on the wrong text is worse than an orphaned thread.
 
 ### Identity and permissions
 

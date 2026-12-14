@@ -18,6 +18,24 @@ type Asset struct {
 	CreatedAt   time.Time
 }
 
+type Comment struct {
+	ID        uuid.UUID
+	ThreadID  uuid.UUID
+	AuthorID  uuid.UUID
+	Body      string
+	CreatedAt time.Time
+	EditedAt  *time.Time
+	DeletedAt *time.Time
+}
+
+type Event struct {
+	ReviewID  uuid.UUID
+	Seq       int64
+	Type      string
+	Payload   []byte
+	CreatedAt time.Time
+}
+
 type Review struct {
 	ID                uuid.UUID
 	OwnerID           uuid.UUID
@@ -26,6 +44,7 @@ type Review struct {
 	CurrentSnapshotID *uuid.UUID
 	DisabledAt        *time.Time
 	CreatedAt         time.Time
+	EventSeq          int64
 }
 
 type Snapshot struct {
@@ -47,6 +66,17 @@ type Snapshot struct {
 type SnapshotAsset struct {
 	SnapshotID uuid.UUID
 	AssetHash  string
+}
+
+type Thread struct {
+	ID         uuid.UUID
+	SnapshotID uuid.UUID
+	AuthorID   uuid.UUID
+	Selector   []byte
+	Status     string
+	ResolvedBy *uuid.UUID
+	ResolvedAt *time.Time
+	CreatedAt  time.Time
 }
 
 type User struct {

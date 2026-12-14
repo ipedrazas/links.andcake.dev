@@ -65,7 +65,7 @@ func (q *Queries) AssetExists(ctx context.Context, hash string) (bool, error) {
 const createReview = `-- name: CreateReview :one
 INSERT INTO reviews (owner_id, source_url)
 VALUES ($1, $2)
-RETURNING id, owner_id, title, source_url, current_snapshot_id, disabled_at, created_at
+RETURNING id, owner_id, title, source_url, current_snapshot_id, disabled_at, created_at, event_seq
 `
 
 type CreateReviewParams struct {
@@ -84,6 +84,7 @@ func (q *Queries) CreateReview(ctx context.Context, arg CreateReviewParams) (Rev
 		&i.CurrentSnapshotID,
 		&i.DisabledAt,
 		&i.CreatedAt,
+		&i.EventSeq,
 	)
 	return i, err
 }
@@ -119,7 +120,7 @@ func (q *Queries) CreateSnapshot(ctx context.Context, reviewID uuid.UUID) (Snaps
 }
 
 const getReview = `-- name: GetReview :one
-SELECT id, owner_id, title, source_url, current_snapshot_id, disabled_at, created_at FROM reviews
+SELECT id, owner_id, title, source_url, current_snapshot_id, disabled_at, created_at, event_seq FROM reviews
 WHERE id = $1
 `
 
@@ -134,12 +135,13 @@ func (q *Queries) GetReview(ctx context.Context, id uuid.UUID) (Review, error) {
 		&i.CurrentSnapshotID,
 		&i.DisabledAt,
 		&i.CreatedAt,
+		&i.EventSeq,
 	)
 	return i, err
 }
 
 const getReviewForUpdate = `-- name: GetReviewForUpdate :one
-SELECT id, owner_id, title, source_url, current_snapshot_id, disabled_at, created_at FROM reviews
+SELECT id, owner_id, title, source_url, current_snapshot_id, disabled_at, created_at, event_seq FROM reviews
 WHERE id = $1
 FOR UPDATE
 `
@@ -156,6 +158,7 @@ func (q *Queries) GetReviewForUpdate(ctx context.Context, id uuid.UUID) (Review,
 		&i.CurrentSnapshotID,
 		&i.DisabledAt,
 		&i.CreatedAt,
+		&i.EventSeq,
 	)
 	return i, err
 }

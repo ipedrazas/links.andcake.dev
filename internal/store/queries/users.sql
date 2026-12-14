@@ -13,3 +13,7 @@ INSERT INTO users (email, display_name)
 VALUES ($1, $2)
 ON CONFLICT (email) DO UPDATE SET email = users.email
 RETURNING *;
+
+-- name: GetUser :one
+SELECT * FROM users
+WHERE id = $1;

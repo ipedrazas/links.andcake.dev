@@ -35,6 +35,8 @@ type ReviewService interface {
 	Get(ctx context.Context, id uuid.UUID) (*reviews.Review, error)
 	Accept(ctx context.Context, reviewID, snapshotID uuid.UUID) error
 	Retry(ctx context.Context, reviewID uuid.UUID) error
+	ListThreads(ctx context.Context, reviewID uuid.UUID) (*reviews.Threads, error)
+	CreateThread(ctx context.Context, reviewID, authorID uuid.UUID, input reviews.NewThread) (*reviews.Thread, error)
 }
 
 // App holds what the app origin's handlers need.
@@ -72,6 +74,8 @@ func (a *App) Handler() (http.Handler, error) {
 	mux.HandleFunc("POST /reviews/{id}/accept", a.acceptSnapshot)
 	mux.HandleFunc("POST /reviews/{id}/snapshots", a.retryCapture)
 	mux.HandleFunc("GET /api/reviews/{id}/snapshot", a.snapshotStatus)
+	mux.HandleFunc("GET /api/reviews/{id}/threads", a.listThreads)
+	mux.HandleFunc("POST /api/reviews/{id}/threads", a.createThread)
 
 	// Refuse state-changing requests that a browser says came from another
 	// site. Requests with no such signal (curl, tests) pass.

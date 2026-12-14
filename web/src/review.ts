@@ -1,7 +1,8 @@
 // The review screen. While the page is being captured it waits for the
 // result; once the snapshot is shown it sizes the frame and opens links.
 
-import type { AgentMessage } from "./messages";
+import { startComments } from "./comments";
+import { isRecord } from "./messages";
 
 const root = document.getElementById("review");
 if (root) {
@@ -15,6 +16,10 @@ if (root) {
 const frame = document.getElementById("snapshot");
 if (frame instanceof HTMLIFrameElement) {
   listenToSnapshot(frame);
+  // Comments exist only once the owner has accepted the snapshot.
+  if (root?.dataset["live"] === "true") {
+    startComments(frame, root.dataset["reviewId"] ?? "", root.dataset["snapshotId"] ?? "");
+  }
 }
 
 /** Reloads the page when the capture finishes, one way or the other. */
@@ -44,15 +49,15 @@ async function waitForCapture(reviewId: string): Promise<void> {
 function listenToSnapshot(frame: HTMLIFrameElement): void {
   window.addEventListener("message", (event: MessageEvent<unknown>) => {
     if (event.source !== frame.contentWindow) return;
-    const message = event.data as Partial<AgentMessage> | null;
-    if (!message || typeof message !== "object") return;
+    const message = event.data;
+    if (!isRecord(message)) return;
 
-    if (message.type === "height" && typeof message.height === "number") {
-      const height = Math.min(Math.max(Math.ceil(message.height), 200), 200_000);
+    if (message["type"] === "height" && typeof message["height"] === "number") {
+      const height = Math.min(Math.max(Math.ceil(message["height"]), 200), 200_000);
       frame.style.height = `${height}px`;
       frame.dataset["sized"] = "true";
-    } else if (message.type === "open-link" && typeof message.url === "string") {
-      openExternal(message.url);
+    } else if (message["type"] === "open-link" && typeof message["url"] === "string") {
+      openExternal(message["url"]);
     }
   });
 }

@@ -566,3 +566,194 @@ func TestAcceptanceStats(t *testing.T) {
 		t.Errorf("stats = %+v, want %+v", stats, want)
 	}
 }
+
+func passage(exact string, start int) reviews.Target {
+	return reviews.Target{
+		Quote:    reviews.TextQuote{Exact: exact, Prefix: "before ", Suffix: " after"},
+		Position: reviews.TextPosition{Start: start, End: start + len(exact)},
+	}
+}
+
+// liveReview returns a review whose snapshot has been captured and accepted.
+func (f *fixture) liveReview(t *testing.T) *reviews.Review {
+	t.Helper()
+	review := f.create(t)
+	f.capture(t, review)
+	if err := f.service.Accept(t.Context(), review.ID, review.Snapshot.ID); err != nil {
+		t.Fatalf("Accept: %v", err)
+	}
+	return f.get(t, review.ID)
+}
+
+func TestThreads(t *testing.T) {
+	f := setup(t)
+	review := f.liveReview(t)
+	comment := func(t *testing.T, target reviews.Target, body string) *reviews.Thread {
+		t.Helper()
+		thread, err := f.service.CreateThread(t.Context(), review.ID, f.owner, reviews.NewThread{
+			SnapshotID: review.Snapshot.ID, Target: target, Body: body,
+		})
+		if err != nil {
+			t.Fatalf("CreateThread: %v", err)
+		}
+		return thread
+	}
+
+	first := comment(t, passage("a passage", 10), "  First comment.\n")
+	second := comment(t, passage("another", 300), "Second comment.")
+
+	t.Run("a thread comes back as it was made", func(t *testing.T) {
+		if first.Status != "open" || first.Target != passage("a passage", 10) || len(first.Comments) != 1 {
+			t.Fatalf("created thread = %+v", first)
+		}
+		if got := first.Comments[0]; got.Body != "First comment." || got.Author.ID != f.owner || got.Author.Name != "Developer" {
+			t.Errorf("first comment = %+v", got)
+		}
+
+		listed, err := f.service.ListThreads(t.Context(), review.ID)
+		if err != nil {
+			t.Fatalf("ListThreads: %v", err)
+		}
+		if listed.SnapshotID != review.Snapshot.ID || len(listed.Threads) != 2 {
+			t.Fatalf("listed = %+v", listed)
+		}
+		for i, want := range []*reviews.Thread{first, second} {
+			got := listed.Threads[i]
+			if got.ID != want.ID || got.Target != want.Target || len(got.Comments) != 1 ||
+				got.Comments[0].ID != want.Comments[0].ID || got.Comments[0].Body != want.Comments[0].Body ||
+				got.Comments[0].Author != want.Comments[0].Author {
+				t.Errorf("thread %d = %+v, want %+v", i, got, want)
+			}
+		}
+	})
+
+	t.Run("each change is recorded as a numbered event", func(t *testing.T) {
+		events, err := f.queries.ListEvents(t.Context(), dbgen.ListEventsParams{ReviewID: review.ID, Seq: 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(events) != 2 {
+			t.Fatalf("%d events, want 2", len(events))
+		}
+		for i, want := range []*reviews.Thread{first, second} {
+			event := events[i]
+			if event.Seq != int64(i+1) || event.Type != "thread.created" {
+				t.Errorf("event %d = seq %d type %q", i, event.Seq, event.Type)
+			}
+			if payload := string(event.Payload); !strings.Contains(payload, want.ID.String()) || !strings.Contains(payload, want.Comments[0].ID.String()) {
+				t.Errorf("event %d payload = %s", i, payload)
+			}
+		}
+	})
+
+	t.Run("what cannot be saved", func(t *testing.T) {
+		long := strings.Repeat("é", reviews.MaxCommentLength)
+		comment(t, passage("at the limit", 500), long) // the limit counts characters, not bytes
+
+		before, err := f.service.ListThreads(t.Context(), review.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, input := range map[string]reviews.NewThread{
+			"empty comment":    {SnapshotID: review.Snapshot.ID, Target: passage("text", 1), Body: " \n\t "},
+			"comment too long": {SnapshotID: review.Snapshot.ID, Target: passage("text", 1), Body: long + "é"},
+			"blank selection":  {SnapshotID: review.Snapshot.ID, Target: passage("   ", 1), Body: "Hello"},
+			"no selection":     {SnapshotID: review.Snapshot.ID, Body: "Hello"},
+		} {
+			_, err := f.service.CreateThread(t.Context(), review.ID, f.owner, input)
+			var invalid *reviews.InvalidInputError
+			if !errors.As(err, &invalid) || invalid.Reason == "" {
+				t.Errorf("%s: error = %v, want InvalidInputError", name, err)
+			}
+		}
+
+		other := f.liveReview(t)
+		for name, input := range map[string]struct {
+			review   uuid.UUID
+			snapshot uuid.UUID
+			want     error
+		}{
+			"another review's snapshot": {review.ID, other.Snapshot.ID, reviews.ErrConflict},
+			"unknown snapshot":          {review.ID, uuid.New(), reviews.ErrConflict},
+			"unknown review":            {uuid.New(), review.Snapshot.ID, reviews.ErrNotFound},
+		} {
+			_, err := f.service.CreateThread(t.Context(), input.review, f.owner, reviews.NewThread{
+				SnapshotID: input.snapshot, Target: passage("text", 1), Body: "Hello",
+			})
+			if !errors.Is(err, input.want) {
+				t.Errorf("%s: error = %v, want %v", name, err, input.want)
+			}
+		}
+
+		after, err := f.service.ListThreads(t.Context(), review.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events, err := f.queries.ListEvents(t.Context(), dbgen.ListEventsParams{ReviewID: review.ID, Seq: 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(after.Threads) != len(before.Threads) || len(events) != len(before.Threads) {
+			t.Errorf("refused requests left something behind: %d threads, %d events, want %d of each",
+				len(after.Threads), len(events), len(before.Threads))
+		}
+	})
+
+	t.Run("threads made at the same moment get distinct event numbers", func(t *testing.T) {
+		busy := f.liveReview(t)
+		var wg sync.WaitGroup
+		failures := make([]error, 10)
+		for i := range failures {
+			wg.Go(func() {
+				_, failures[i] = f.service.CreateThread(context.Background(), busy.ID, f.owner, reviews.NewThread{
+					SnapshotID: busy.Snapshot.ID, Target: passage("text", 1+i), Body: "Hello",
+				})
+			})
+		}
+		wg.Wait()
+		for _, err := range failures {
+			if err != nil {
+				t.Fatalf("CreateThread: %v", err)
+			}
+		}
+		events, err := f.queries.ListEvents(t.Context(), dbgen.ListEventsParams{ReviewID: busy.ID, Seq: 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(events) != len(failures) {
+			t.Fatalf("%d events, want %d", len(events), len(failures))
+		}
+		for i, event := range events {
+			if event.Seq != int64(i+1) {
+				t.Errorf("event %d has number %d; numbers should run 1, 2, 3… with no gaps", i, event.Seq)
+			}
+		}
+	})
+}
+
+// A review is open for comments only once its owner has accepted a
+// snapshot (the criterion carried over from phase 4).
+func TestNoCommentsBeforeAccepting(t *testing.T) {
+	f := setup(t)
+	attempt := func(review *reviews.Review) error {
+		_, err := f.service.CreateThread(t.Context(), review.ID, f.owner, reviews.NewThread{
+			SnapshotID: f.get(t, review.ID).Snapshot.ID, Target: passage("text", 1), Body: "Too early.",
+		})
+		return err
+	}
+
+	review := f.create(t)
+	if err := attempt(review); !errors.Is(err, reviews.ErrConflict) {
+		t.Errorf("while capturing: error = %v, want ErrConflict", err)
+	}
+	f.capture(t, review)
+	if err := attempt(review); !errors.Is(err, reviews.ErrConflict) {
+		t.Errorf("on a preview: error = %v, want ErrConflict", err)
+	}
+	if err := f.service.Accept(t.Context(), review.ID, review.Snapshot.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := attempt(review); err != nil {
+		t.Errorf("once accepted: %v", err)
+	}
+}
