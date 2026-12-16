@@ -11,10 +11,12 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/ipedrazas/links.andcake.dev/internal/auth"
 	"github.com/ipedrazas/links.andcake.dev/internal/reviews"
 	"github.com/ipedrazas/links.andcake.dev/internal/snaptoken"
 	"github.com/ipedrazas/links.andcake.dev/internal/web"
@@ -29,13 +31,15 @@ type Pinger interface {
 	Ping(ctx context.Context) error
 }
 
-// ReviewService is what the app needs from the reviews package.
+// ReviewService is what the app needs from the reviews package. Wherever a
+// user is named, the review only exists for them if they are a member.
 type ReviewService interface {
 	Create(ctx context.Context, ownerID uuid.UUID, rawURL string) (*reviews.Review, error)
-	Get(ctx context.Context, id uuid.UUID) (*reviews.Review, error)
-	Accept(ctx context.Context, reviewID, snapshotID uuid.UUID) error
-	Retry(ctx context.Context, reviewID uuid.UUID) error
-	ListThreads(ctx context.Context, reviewID uuid.UUID) (*reviews.Threads, error)
+	Get(ctx context.Context, id, userID uuid.UUID) (*reviews.Review, error)
+	ListFor(ctx context.Context, userID uuid.UUID) ([]reviews.Summary, error)
+	Accept(ctx context.Context, reviewID, snapshotID, userID uuid.UUID) error
+	Retry(ctx context.Context, reviewID, userID uuid.UUID) error
+	ListThreads(ctx context.Context, reviewID, userID uuid.UUID) (*reviews.Threads, error)
 	CreateThread(ctx context.Context, reviewID, authorID uuid.UUID, input reviews.NewThread) (*reviews.Thread, error)
 	Reply(ctx context.Context, threadID, authorID uuid.UUID, body string) (*reviews.Thread, error)
 	EditComment(ctx context.Context, commentID, userID uuid.UUID, body string) (*reviews.Thread, error)
@@ -44,16 +48,29 @@ type ReviewService interface {
 	Reopen(ctx context.Context, threadID, userID uuid.UUID) (*reviews.Thread, error)
 }
 
+// AuthService is what the app needs from the auth package.
+type AuthService interface {
+	RequestLink(ctx context.Context, request auth.LinkRequest, clientIP string) error
+	CheckLink(ctx context.Context, token string) (email string, err error)
+	SignIn(ctx context.Context, token string) (*auth.SignedIn, error)
+	Session(ctx context.Context, sessionToken string) (user auth.User, renewed bool, err error)
+	SignOut(ctx context.Context, sessionToken string) error
+}
+
 // App holds what the app origin's handlers need.
 type App struct {
 	DB             Pinger
 	Reviews        ReviewService
+	Auth           AuthService
 	Tokens         *snaptoken.Signer
 	SnapshotOrigin string
-	// Users are the stand-in users a visitor can act as until sign-in
-	// exists. There is at least one; the first is the default.
-	Users  []reviews.Account
-	Logger *slog.Logger
+	// SecureCookies is true when the app is served over HTTPS, which is
+	// everywhere but local development.
+	SecureCookies bool
+	// TrustProxy is true when the app sits behind our own reverse proxy,
+	// so the address of the visitor is the one the proxy reports.
+	TrustProxy bool
+	Logger     *slog.Logger
 
 	templates *template.Template
 }
@@ -75,19 +92,23 @@ func (a *App) Handler() (http.Handler, error) {
 	mux.HandleFunc("GET /healthz", a.healthz)
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
 	mux.HandleFunc("GET /{$}", a.index)
+	mux.HandleFunc("GET /signin", a.signInPage)
+	mux.HandleFunc("POST /auth/links", a.requestLink)
+	mux.HandleFunc("GET /auth/verify", a.verifyPage)
+	mux.HandleFunc("POST /auth/verify", a.verify)
+	mux.HandleFunc("POST /auth/signout", a.signOut)
 	mux.HandleFunc("POST /reviews", a.createReview)
-	mux.HandleFunc("GET /reviews/{id}", a.showReview)
-	mux.HandleFunc("POST /reviews/{id}/accept", a.acceptSnapshot)
-	mux.HandleFunc("POST /reviews/{id}/snapshots", a.retryCapture)
-	mux.HandleFunc("GET /api/reviews/{id}/snapshot", a.snapshotStatus)
-	mux.HandleFunc("GET /api/reviews/{id}/threads", a.listThreads)
-	mux.HandleFunc("POST /api/reviews/{id}/threads", a.createThread)
-	mux.HandleFunc("POST /api/threads/{id}/comments", a.replyToThread)
-	mux.HandleFunc("POST /api/threads/{id}/resolve", a.settleThread(a.Reviews.Resolve))
-	mux.HandleFunc("POST /api/threads/{id}/reopen", a.settleThread(a.Reviews.Reopen))
-	mux.HandleFunc("PATCH /api/comments/{id}", a.editComment)
-	mux.HandleFunc("DELETE /api/comments/{id}", a.deleteComment)
-	mux.HandleFunc("POST /dev/user", a.chooseDevUser)
+	mux.HandleFunc("GET /reviews/{id}", a.page(a.showReview))
+	mux.HandleFunc("POST /reviews/{id}/accept", a.page(a.acceptSnapshot))
+	mux.HandleFunc("POST /reviews/{id}/snapshots", a.page(a.retryCapture))
+	mux.HandleFunc("GET /api/reviews/{id}/snapshot", a.api(a.snapshotStatus))
+	mux.HandleFunc("GET /api/reviews/{id}/threads", a.api(a.listThreads))
+	mux.HandleFunc("POST /api/reviews/{id}/threads", a.api(a.createThread))
+	mux.HandleFunc("POST /api/threads/{id}/comments", a.api(a.replyToThread))
+	mux.HandleFunc("POST /api/threads/{id}/resolve", a.api(a.settleThread(a.Reviews.Resolve)))
+	mux.HandleFunc("POST /api/threads/{id}/reopen", a.api(a.settleThread(a.Reviews.Reopen)))
+	mux.HandleFunc("PATCH /api/comments/{id}", a.api(a.editComment))
+	mux.HandleFunc("DELETE /api/comments/{id}", a.api(a.deleteComment))
 
 	// Refuse state-changing requests that a browser says came from another
 	// site. Requests with no such signal (curl, tests) pass.
@@ -123,30 +144,103 @@ func (a *App) healthz(w http.ResponseWriter, r *http.Request) {
 }
 
 type indexPage struct {
-	URL   string
-	Error string
+	// User is nil for a visitor who is not signed in. They are asked for
+	// an email address and a name along with the page address.
+	User    *auth.User
+	Reviews []reviews.Summary
+
+	URL, Email, Name                string
+	URLError, EmailError, NameError string
 }
 
-func (a *App) index(w http.ResponseWriter, _ *http.Request) {
-	a.render(w, http.StatusOK, "index.html", indexPage{})
+func (a *App) index(w http.ResponseWriter, r *http.Request) {
+	page := indexPage{}
+	if user, ok := a.session(w, r); ok {
+		page.User = &user
+	}
+	a.renderIndex(w, r, http.StatusOK, page)
 }
 
+// renderIndex shows the start page, with the person's reviews if they are
+// signed in.
+func (a *App) renderIndex(w http.ResponseWriter, r *http.Request, code int, page indexPage) {
+	if page.User != nil {
+		list, err := a.Reviews.ListFor(r.Context(), page.User.ID)
+		if err != nil {
+			// The list is a convenience; the form still works without it.
+			a.Logger.Error("list reviews", "error", err)
+		}
+		page.Reviews = list
+	}
+	a.render(w, code, "index.html", page)
+}
+
+// createReview starts a review for someone signed in. For anyone else it
+// sends a sign-in link, and the review starts when they follow it: nothing
+// is captured in the name of an address until its owner has shown up.
 func (a *App) createReview(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
-	rawURL := r.PostFormValue("url")
+	page := indexPage{
+		URL:   r.PostFormValue("url"),
+		Email: strings.TrimSpace(r.PostFormValue("email")),
+		Name:  strings.TrimSpace(r.PostFormValue("name")),
+	}
+	user, signedIn := a.session(w, r)
+	if signedIn {
+		page.User = &user
+	}
 
-	review, err := a.Reviews.Create(r.Context(), a.user(r).ID, rawURL)
-	var invalid *reviews.InvalidURLError
-	switch {
-	case errors.As(err, &invalid):
-		a.render(w, http.StatusUnprocessableEntity, "index.html", indexPage{URL: rawURL, Error: invalid.Reason})
-	case err != nil:
-		a.Logger.Error("create review", "error", err)
-		a.render(w, http.StatusInternalServerError, "index.html", indexPage{URL: rawURL, Error: "Something went wrong. Please try again."})
-	default:
+	var invalidURL *reviews.InvalidURLError
+	var invalidInput *auth.InputError
+	fail := func(err error) {
+		switch {
+		case errors.As(err, &invalidURL):
+			page.URLError = invalidURL.Reason
+			a.renderIndex(w, r, http.StatusUnprocessableEntity, page)
+		case errors.As(err, &invalidInput) && invalidInput.Field == "name":
+			page.NameError = invalidInput.Reason
+			a.renderIndex(w, r, http.StatusUnprocessableEntity, page)
+		case errors.As(err, &invalidInput):
+			page.EmailError = invalidInput.Reason
+			a.renderIndex(w, r, http.StatusUnprocessableEntity, page)
+		case errors.Is(err, auth.ErrRateLimited):
+			a.tooManyLinks(w)
+		default:
+			a.Logger.Error("create review", "error", err)
+			page.URLError = "Something went wrong. Please try again."
+			a.renderIndex(w, r, http.StatusInternalServerError, page)
+		}
+	}
+
+	if signedIn {
+		review, err := a.Reviews.Create(r.Context(), user.ID, page.URL)
+		if err != nil {
+			fail(err)
+			return
+		}
 		// A fixed local path plus an id we generated; nothing from the request.
 		http.Redirect(w, r, "/reviews/"+review.ID.String(), http.StatusSeeOther) //nolint:gosec // not an open redirect, see above
+		return
 	}
+
+	// Check the page address now, while the person can still correct it.
+	sourceURL, err := reviews.CheckURL(page.URL)
+	if err != nil {
+		fail(err)
+		return
+	}
+	err = a.Auth.RequestLink(r.Context(), auth.LinkRequest{
+		Email: page.Email, DisplayName: page.Name, SourceURL: sourceURL, Create: true,
+	}, a.clientIP(r))
+	if err != nil {
+		fail(err)
+		return
+	}
+	a.message(w, http.StatusOK, messagePage{
+		Title: "Check your email",
+		Text: "We sent a sign-in link to " + page.Email + ". It works for " + linkMinutes +
+			" minutes. Your review starts when you follow it.",
+	})
 }
 
 type reviewPage struct {
@@ -167,14 +261,12 @@ type reviewPage struct {
 	// snapshot is a preview only the owner sees.
 	Live     bool
 	CanRetry bool
-	// User is who the visitor is acting as, and OtherUsers who else they
-	// could be.
-	User       reviews.Account
-	OtherUsers []reviews.Account
+	// User is the person looking at the page.
+	User auth.User
 }
 
-func (a *App) showReview(w http.ResponseWriter, r *http.Request) {
-	review, ok := a.review(w, r)
+func (a *App) showReview(w http.ResponseWriter, r *http.Request, user auth.User) {
+	review, ok := a.review(w, r, user)
 	if !ok {
 		return
 	}
@@ -187,12 +279,7 @@ func (a *App) showReview(w http.ResponseWriter, r *http.Request) {
 		SnapshotID: review.Snapshot.ID.String(),
 		Live:       review.Live(),
 		CanRetry:   review.CanRetry(),
-		User:       a.user(r),
-	}
-	for _, user := range a.Users {
-		if user.ID != page.User.ID {
-			page.OtherUsers = append(page.OtherUsers, user)
-		}
+		User:       user,
 	}
 	if page.Title == "" {
 		page.Title = review.SourceUrl
@@ -210,7 +297,7 @@ func (a *App) showReview(w http.ResponseWriter, r *http.Request) {
 	a.render(w, http.StatusOK, "review.html", page)
 }
 
-func (a *App) acceptSnapshot(w http.ResponseWriter, r *http.Request) {
+func (a *App) acceptSnapshot(w http.ResponseWriter, r *http.Request, user auth.User) {
 	reviewID, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
 		http.NotFound(w, r)
@@ -222,16 +309,16 @@ func (a *App) acceptSnapshot(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "The form is missing the snapshot to accept.", http.StatusBadRequest)
 		return
 	}
-	a.changed(w, r, reviewID, a.Reviews.Accept(r.Context(), reviewID, snapshotID))
+	a.changed(w, r, reviewID, a.Reviews.Accept(r.Context(), reviewID, snapshotID, user.ID))
 }
 
-func (a *App) retryCapture(w http.ResponseWriter, r *http.Request) {
+func (a *App) retryCapture(w http.ResponseWriter, r *http.Request, user auth.User) {
 	reviewID, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	a.changed(w, r, reviewID, a.Reviews.Retry(r.Context(), reviewID))
+	a.changed(w, r, reviewID, a.Reviews.Retry(r.Context(), reviewID, user.ID))
 }
 
 // changed answers a request that tried to change a review. On success, and
@@ -244,29 +331,31 @@ func (a *App) changed(w http.ResponseWriter, r *http.Request, reviewID uuid.UUID
 		http.Redirect(w, r, "/reviews/"+reviewID.String(), http.StatusSeeOther) //nolint:gosec // not an open redirect, see above
 	case errors.Is(err, reviews.ErrNotFound):
 		http.NotFound(w, r)
+	case errors.Is(err, reviews.ErrForbidden):
+		http.Error(w, err.Error(), http.StatusForbidden)
 	default:
 		a.Logger.Error("change review", "error", err)
 		http.Error(w, "Something went wrong.", http.StatusInternalServerError)
 	}
 }
 
-func (a *App) snapshotStatus(w http.ResponseWriter, r *http.Request) {
-	review, ok := a.review(w, r)
+func (a *App) snapshotStatus(w http.ResponseWriter, r *http.Request, user auth.User) {
+	review, ok := a.review(w, r, user)
 	if !ok {
 		return
 	}
 	a.json(w, http.StatusOK, map[string]string{"status": review.Snapshot.Status})
 }
 
-// review loads the review named in the path, answering 404 itself if there
-// is none.
-func (a *App) review(w http.ResponseWriter, r *http.Request) (*reviews.Review, bool) {
+// review loads the review named in the path for one of its members,
+// answering 404 itself if there is none or the user is not a member.
+func (a *App) review(w http.ResponseWriter, r *http.Request, user auth.User) (*reviews.Review, bool) {
 	id, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
 		http.NotFound(w, r)
 		return nil, false
 	}
-	review, err := a.Reviews.Get(r.Context(), id)
+	review, err := a.Reviews.Get(r.Context(), id, user.ID)
 	if errors.Is(err, reviews.ErrNotFound) {
 		http.NotFound(w, r)
 		return nil, false

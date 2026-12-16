@@ -178,7 +178,7 @@ func (s *Service) CreateThread(ctx context.Context, reviewID, authorID uuid.UUID
 	}
 
 	var created *Thread
-	err = s.locked(ctx, reviewID, func(_ pgx.Tx, queries *dbgen.Queries, review *Review) error {
+	err = s.locked(ctx, reviewID, authorID, func(_ pgx.Tx, queries *dbgen.Queries, review *Review) error {
 		if !review.Live() || review.Snapshot.ID != input.SnapshotID {
 			return ErrConflict
 		}
@@ -224,9 +224,9 @@ type Threads struct {
 }
 
 // ListThreads returns the threads on the review's current snapshot, oldest
-// first, each with its comments.
-func (s *Service) ListThreads(ctx context.Context, reviewID uuid.UUID) (*Threads, error) {
-	review, err := s.Get(ctx, reviewID)
+// first, each with its comments, for a member of the review.
+func (s *Service) ListThreads(ctx context.Context, reviewID, userID uuid.UUID) (*Threads, error) {
+	review, err := s.Get(ctx, reviewID, userID)
 	if err != nil {
 		return nil, err
 	}

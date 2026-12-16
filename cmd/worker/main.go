@@ -1,4 +1,5 @@
-// Command worker runs background jobs: at present, page captures.
+// Command worker runs background jobs: page captures, sign-in emails and
+// the clearing out of expired sign-in data.
 package main
 
 import (
@@ -10,9 +11,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ipedrazas/links.andcake.dev/internal/auth"
 	"github.com/ipedrazas/links.andcake.dev/internal/capture"
 	"github.com/ipedrazas/links.andcake.dev/internal/config"
 	"github.com/ipedrazas/links.andcake.dev/internal/jobs"
+	"github.com/ipedrazas/links.andcake.dev/internal/mail"
 	"github.com/ipedrazas/links.andcake.dev/internal/objectstore"
 	"github.com/ipedrazas/links.andcake.dev/internal/reviews"
 	"github.com/ipedrazas/links.andcake.dev/internal/store"
@@ -30,7 +33,7 @@ func run(logger *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	cfg, err := config.Load("database", "worker", "objectstore")
+	cfg, err := config.Load("database", "worker", "mail", "objectstore")
 	if err != nil {
 		return err
 	}
@@ -55,8 +58,17 @@ func run(logger *slog.Logger) error {
 	}
 	defer browser.Close()
 
-	capturer := reviews.NewCapturer(pool, browser, objects, logger)
-	runner, err := jobs.NewRunner(pool, capturer, logger)
+	sender, err := mail.New(cfg.Mail)
+	if err != nil {
+		return err
+	}
+	signIn := auth.NewService(pool, auth.Options{Mail: sender, AppOrigin: cfg.AppOrigin})
+
+	runner, err := jobs.NewRunner(pool, jobs.Workers{
+		Capturer: reviews.NewCapturer(pool, browser, objects, logger),
+		Links:    signIn,
+		Cleaner:  signIn,
+	}, logger)
 	if err != nil {
 		return fmt.Errorf("create job runner: %w", err)
 	}

@@ -22,9 +22,11 @@ task down    # stop it (task down -- --volumes also deletes its data)
 ```
 
 The app is then at <http://localhost:8080>. Paste the address of a public
-page to create a review. When the capture finishes you get a preview: accept
-it, or capture again. Snapshots are served from a second origin,
-<http://localhost:8081>, and caught email is at <http://localhost:8025>.
+page, give an email address and a name, and you are sent a sign-in link.
+Locally no email leaves the machine: read it at <http://localhost:8025>.
+Follow the link, confirm, and your review starts. When the capture finishes
+you get a preview: accept it, or capture again. Snapshots are served from a
+second origin, <http://localhost:8081>.
 
 After changing code, run `task up` again to rebuild.
 
@@ -32,8 +34,30 @@ If a default port is taken, override it: `SERVER_PORT`, `SNAPSHOT_PORT`,
 `POSTGRES_PORT`, `OBJECTSTORE_PORT`, `MAILPIT_UI_PORT`, `MAILPIT_SMTP_PORT`,
 `CHROME_PORT`. For example `SERVER_PORT=18080 SNAPSHOT_PORT=18081 task up`.
 
-There is no sign-in yet: every visitor acts as one of two stand-in users. Do
-not put the server on the internet in this state.
+## Signing in
+
+There are no passwords. A person proves an email address is theirs by
+following a link sent to it.
+
+- **Starting a review** while signed out asks for an email address and a
+  name. Nothing is captured until the link is followed: the review starts
+  then, and belongs to that address.
+- **Coming back**: <http://localhost:8080/signin> sends a new link to an
+  address that has an account. It says the same thing whether or not the
+  address has one.
+- A link works once and for 15 minutes. Opening it only shows a button;
+  pressing the button signs in. Mail scanners that open links therefore do
+  not use them up.
+- A session lasts 30 days from when it was last used, on that browser.
+  **Sign out** ends it.
+- At most 5 links an hour per address and 30 per IP address (an IPv6 /64
+  counts as one). `LINKS_PER_EMAIL_PER_HOUR` and `LINKS_PER_IP_PER_HOUR`
+  change that.
+- Links and sessions are stored as hashes; the database does not hold
+  anything that signs a person in.
+
+A review can be opened only by its members. Until invitations exist, its
+only member is its owner; anyone else is told it does not exist.
 
 ## Commenting
 
@@ -84,20 +108,29 @@ task test              # unit tests, no Docker needed
 task test:integration  # adds tests that use Testcontainers (Postgres)
 task test:e2e          # starts the stack with a fixture site and tests it, including in a browser
 task ci                # everything CI runs
+task backup:drill      # back up the running local stack, restore the backup and compare
 ```
+
+## Deploying
+
+One server, Docker Compose, Caddy in front. See
+[`docs/deploy.md`](docs/deploy.md) for the first-time setup, the deploy
+workflow, backups and restoring.
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
 | `cmd/server` | HTTP server: pages and API |
-| `cmd/worker` | Background job runner |
+| `cmd/worker` | Background job runner: captures, sign-in emails, clearing out expired sign-in data |
 | `cmd/migrate` | Applies database migrations and exits |
 | `cmd/egress` | Forward proxy that only connects to public addresses |
 | `cmd/capture` | Command-line tool that freezes a page into a snapshot folder |
 | `internal/store` | Connection pool, migrations, SQL queries and generated code (`dbgen`) |
 | `internal/capture` | Page capture: browser control, cleaning, asset download |
-| `internal/reviews` | Creating reviews; running a capture and storing its result |
+| `internal/reviews` | Reviews, threads and comments, and who may touch them; running a capture and storing its result |
+| `internal/auth` | Sign-in links, sessions and their rate limits |
+| `internal/mail` | Sending email: Resend, SMTP for the local catcher, memory for tests |
 | `internal/egress`, `internal/netguard` | The egress proxy and the public-address rules |
 | `internal/objectstore` | S3-compatible storage for snapshots and assets |
 | `internal/snaptoken` | Signed, short-lived links to a snapshot |
@@ -106,6 +139,7 @@ task ci                # everything CI runs
 | `internal/web` | Embedded templates and built frontend bundles |
 | `web` | TypeScript sources |
 | `e2e` | Tests that run against the Compose stack |
+| `deploy` | The production stack: Compose file, Caddy, deploy script, backups |
 
 ## Capturing a page by hand
 

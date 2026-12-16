@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -64,11 +65,24 @@ func (r *Review) CanRetry() bool {
 	return finished && !r.Live()
 }
 
-// Create starts a review of the page at rawURL and schedules its capture.
-func (s *Service) Create(ctx context.Context, ownerID uuid.UUID, rawURL string) (*Review, error) {
+// CheckURL checks that rawURL is the address of a page that may be
+// captured, and returns it in the form it is stored in. The error, if any,
+// is an *InvalidURLError.
+func CheckURL(rawURL string) (string, error) {
 	pageURL, err := netguard.CheckURL(rawURL)
 	if err != nil {
-		return nil, &InvalidURLError{Reason: err.Error()}
+		return "", &InvalidURLError{Reason: err.Error()}
+	}
+	return pageURL.String(), nil
+}
+
+const roleOwner = "owner"
+
+// Create starts a review of the page at rawURL and schedules its capture.
+func (s *Service) Create(ctx context.Context, ownerID uuid.UUID, rawURL string) (*Review, error) {
+	pageURL, err := CheckURL(rawURL)
+	if err != nil {
+		return nil, err
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -78,9 +92,12 @@ func (s *Service) Create(ctx context.Context, ownerID uuid.UUID, rawURL string) 
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 	queries := s.queries.WithTx(tx)
 
-	review, err := queries.CreateReview(ctx, dbgen.CreateReviewParams{OwnerID: ownerID, SourceUrl: pageURL.String()})
+	review, err := queries.CreateReview(ctx, dbgen.CreateReviewParams{OwnerID: ownerID, SourceUrl: pageURL})
 	if err != nil {
 		return nil, fmt.Errorf("create review: %w", err)
+	}
+	if err := queries.AddMember(ctx, dbgen.AddMemberParams{ReviewID: review.ID, UserID: ownerID, Role: roleOwner}); err != nil {
+		return nil, fmt.Errorf("add owner as member: %w", err)
 	}
 	snapshot, err := queries.CreateSnapshot(ctx, review.ID)
 	if err != nil {
@@ -99,14 +116,18 @@ func (s *Service) Create(ctx context.Context, ownerID uuid.UUID, rawURL string) 
 	return &Review{Review: review, Snapshot: snapshot}, nil
 }
 
-// Get returns a review and its current snapshot.
-func (s *Service) Get(ctx context.Context, id uuid.UUID) (*Review, error) {
+// Get returns a review and its current snapshot, for one of its members.
+// To anyone else the review does not exist.
+func (s *Service) Get(ctx context.Context, id, userID uuid.UUID) (*Review, error) {
 	review, err := s.queries.GetReview(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get review: %w", err)
+	}
+	if err := mustBeMember(ctx, s.queries, id, userID); err != nil {
+		return nil, err
 	}
 	if review.CurrentSnapshotID == nil {
 		return nil, ErrNotFound
@@ -118,9 +139,32 @@ func (s *Service) Get(ctx context.Context, id uuid.UUID) (*Review, error) {
 	return &Review{Review: review, Snapshot: snapshot}, nil
 }
 
-// locked runs fn in a transaction that holds a lock on the review, so that
-// accepting and retrying cannot interleave.
-func (s *Service) locked(ctx context.Context, reviewID uuid.UUID, fn func(tx pgx.Tx, queries *dbgen.Queries, review *Review) error) error {
+// mustBeMember returns ErrNotFound unless the user is a member of the
+// review. Every way into a review goes through it, by way of Get or locked.
+func mustBeMember(ctx context.Context, queries *dbgen.Queries, reviewID, userID uuid.UUID) error {
+	member, err := queries.IsMember(ctx, dbgen.IsMemberParams{ReviewID: reviewID, UserID: userID})
+	if err != nil {
+		return fmt.Errorf("check membership: %w", err)
+	}
+	if !member {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ownerOnly is the error for a member who asks for something only the
+// review's owner may do.
+func ownerOnly(review *Review, userID uuid.UUID) error {
+	if review.OwnerID != userID {
+		return &ForbiddenError{Reason: "Only the owner of the review can do that."}
+	}
+	return nil
+}
+
+// locked runs fn, on behalf of a member of the review, in a transaction
+// that holds a lock on the review, so that changes to it cannot interleave.
+// To anyone who is not a member the review does not exist.
+func (s *Service) locked(ctx context.Context, reviewID, userID uuid.UUID, fn func(tx pgx.Tx, queries *dbgen.Queries, review *Review) error) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		queries := s.queries.WithTx(tx)
 		row, err := queries.GetReviewForUpdate(ctx, reviewID)
@@ -129,6 +173,9 @@ func (s *Service) locked(ctx context.Context, reviewID uuid.UUID, fn func(tx pgx
 		}
 		if err != nil {
 			return fmt.Errorf("lock review: %w", err)
+		}
+		if err := mustBeMember(ctx, queries, reviewID, userID); err != nil {
+			return err
 		}
 		snapshot, err := queries.GetSnapshot(ctx, *row.CurrentSnapshotID)
 		if err != nil {
@@ -140,9 +187,13 @@ func (s *Service) locked(ctx context.Context, reviewID uuid.UUID, fn func(tx pgx
 
 // Accept makes the review live with the given snapshot, which must be the
 // one the review currently shows: the owner accepts what they were looking
-// at, not whatever has replaced it since. Accepting twice is harmless.
-func (s *Service) Accept(ctx context.Context, reviewID, snapshotID uuid.UUID) error {
-	return s.locked(ctx, reviewID, func(_ pgx.Tx, queries *dbgen.Queries, review *Review) error {
+// at, not whatever has replaced it since. Accepting twice is harmless. Only
+// the owner may accept.
+func (s *Service) Accept(ctx context.Context, reviewID, snapshotID, userID uuid.UUID) error {
+	return s.locked(ctx, reviewID, userID, func(_ pgx.Tx, queries *dbgen.Queries, review *Review) error {
+		if err := ownerOnly(review, userID); err != nil {
+			return err
+		}
 		if review.Snapshot.ID != snapshotID || review.Snapshot.Status != "ready" {
 			return ErrConflict
 		}
@@ -158,9 +209,13 @@ func (s *Service) Accept(ctx context.Context, reviewID, snapshotID uuid.UUID) er
 
 // Retry sets aside the review's current snapshot, whether it failed or the
 // owner did not like it, and schedules a fresh capture. The old snapshot is
-// kept for the acceptance-rate metric but is no longer shown.
-func (s *Service) Retry(ctx context.Context, reviewID uuid.UUID) error {
-	return s.locked(ctx, reviewID, func(tx pgx.Tx, queries *dbgen.Queries, review *Review) error {
+// kept for the acceptance-rate metric but is no longer shown. Only the
+// owner may retry.
+func (s *Service) Retry(ctx context.Context, reviewID, userID uuid.UUID) error {
+	return s.locked(ctx, reviewID, userID, func(tx pgx.Tx, queries *dbgen.Queries, review *Review) error {
+		if err := ownerOnly(review, userID); err != nil {
+			return err
+		}
 		if !review.CanRetry() {
 			return ErrConflict
 		}
@@ -178,27 +233,31 @@ func (s *Service) Retry(ctx context.Context, reviewID uuid.UUID) error {
 	})
 }
 
-// Account is a person who can act in the app.
-type Account struct {
-	ID   uuid.UUID
-	Name string
+// Summary is a review as it appears in a list.
+type Summary struct {
+	ID        uuid.UUID
+	Title     string
+	SourceURL string
+	CreatedAt time.Time
+	// Owned is true if the person the list is for owns the review.
+	Owned bool
 }
 
-// DevUsers returns the stand-in users the app runs with until sign-in
-// exists (phase 8 of the plan removes this). The first is the default; the
-// second is there so that "only your own comments" can be tried out.
-func DevUsers(ctx context.Context, pool *pgxpool.Pool) ([]Account, error) {
-	queries := dbgen.New(pool)
-	var accounts []Account
-	for _, user := range []struct{ email, name string }{
-		{"dev@localhost", "Developer"},
-		{"reviewer@localhost", "Reviewer"},
-	} {
-		row, err := queries.UpsertUser(ctx, dbgen.UpsertUserParams{Email: user.email, DisplayName: &user.name})
-		if err != nil {
-			return nil, fmt.Errorf("create development user: %w", err)
-		}
-		accounts = append(accounts, Account{ID: row.ID, Name: user.name})
+// ListFor returns the reviews a person may open, newest first.
+func (s *Service) ListFor(ctx context.Context, userID uuid.UUID) ([]Summary, error) {
+	rows, err := s.queries.ListReviewsForUser(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list reviews: %w", err)
 	}
-	return accounts, nil
+	list := make([]Summary, 0, len(rows))
+	for _, row := range rows {
+		title := row.Title
+		if title == "" {
+			title = row.SourceUrl
+		}
+		list = append(list, Summary{
+			ID: row.ID, Title: title, SourceURL: row.SourceUrl, CreatedAt: row.CreatedAt, Owned: row.Role == roleOwner,
+		})
+	}
+	return list, nil
 }

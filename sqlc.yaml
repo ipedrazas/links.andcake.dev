@@ -20,6 +20,8 @@ sql:
               pointer: true
           - db_type: citext
             go_type: string
+          - db_type: pg_catalog.interval
+            go_type: time.Duration
           - db_type: timestamptz
             go_type: time.Time
           - db_type: timestamptz

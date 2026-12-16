@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/remote"
 )
@@ -21,6 +22,8 @@ func openTab(t *testing.T) context.Context {
 	t.Cleanup(cancelTab)
 	ctx, cancel := context.WithTimeout(tab, 90*time.Second)
 	t.Cleanup(cancel)
+	owner, _ := team(t)
+	(&browserTab{ctx: ctx}).signIn(t, owner)
 	return ctx
 }
 
@@ -115,7 +118,31 @@ func openBrowserTab(t *testing.T) *browserTab {
 	t.Cleanup(cancelTab)
 	ctx, cancel := context.WithTimeout(tab, 5*time.Minute)
 	t.Cleanup(cancel)
-	return &browserTab{ctx: ctx}
+	opened := &browserTab{ctx: ctx}
+	owner, _ := team(t)
+	opened.signIn(t, owner)
+	return opened
+}
+
+// signIn makes the browser the given person's: it holds their session. All
+// tabs share the browser's cookies, so every test says who it is. A person
+// with no session signs the browser out.
+func (tab *browserTab) signIn(t *testing.T, who person) {
+	t.Helper()
+	var err error
+	httpOnly := true
+	if who.Session == "" {
+		_, err = chromedp.Call(tab.ctx, network.DeleteCookies, network.DeleteCookiesParams{
+			Name: sessionCookie, URL: appOriginInDocker,
+		})
+	} else {
+		_, err = chromedp.Call(tab.ctx, network.SetCookie, network.SetCookieParams{
+			Name: sessionCookie, Value: who.Session, URL: appOriginInDocker, HTTPOnly: &httpOnly,
+		})
+	}
+	if err != nil {
+		t.Fatalf("set the browser's session: %v", err)
+	}
 }
 
 func (tab *browserTab) viewport(t *testing.T, width, height int64) {

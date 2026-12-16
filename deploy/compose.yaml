@@ -1,0 +1,155 @@
+# Production stack, for one server. Everything it needs to know comes from
+# the .env file beside it (see .env.example); nothing secret is in here.
+# Use ./deploy.sh rather than `docker compose` directly: it also says which
+# version of the app to run.
+name: links
+
+x-app: &app
+  image: ghcr.io/ipedrazas/links.andcake.dev:${IMAGE_TAG:-latest}
+  restart: unless-stopped
+  logging: &logging
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "5"
+
+x-app-env: &app-env
+  DATABASE_URL: postgres://links:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/links?sslmode=disable
+  S3_ENDPOINT: ${S3_ENDPOINT:?set S3_ENDPOINT in .env}
+  S3_REGION: ${S3_REGION:-auto}
+  S3_BUCKET: ${S3_BUCKET:?set S3_BUCKET in .env}
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY in .env}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:?set S3_SECRET_KEY in .env}
+
+services:
+  # The only service the internet can reach. It gets and renews the
+  # certificates for both domains by itself.
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?set APP_DOMAIN in .env}
+      SNAPSHOT_DOMAIN: ${SNAPSHOT_DOMAIN:?set SNAPSHOT_DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [server]
+
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      POSTGRES_USER: links
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: links
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U links -d links"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  # The only way out for the capture browser. It refuses to connect to
+  # anything that is not a public internet address.
+  egress:
+    <<: *app
+    command: ["egress"]
+    networks: [default, capture]
+
+  # Headless Chrome that loads pages chosen by strangers. It sits on a network
+  # with no route to the internet or to the other services, and is told to
+  # send everything, loopback included, through the egress proxy.
+  chrome:
+    image: chromedp/headless-shell:stable
+    restart: unless-stopped
+    logging: *logging
+    command:
+      - --proxy-server=http://egress:3128
+      - --proxy-bypass-list=<-loopback>
+    networks: [capture]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on: [egress]
+
+  migrate:
+    <<: *app
+    restart: "no"
+    command: ["migrate"]
+    environment: *app-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  server:
+    <<: *app
+    command: ["server"]
+    environment:
+      <<: *app-env
+      APP_ORIGIN: https://${APP_DOMAIN}
+      SNAPSHOT_ORIGIN: https://${SNAPSHOT_DOMAIN}
+      SNAPSHOT_TOKEN_KEY: ${SNAPSHOT_TOKEN_KEY:?set SNAPSHOT_TOKEN_KEY in .env}
+      # Visitors reach the server through Caddy, which reports their address.
+      TRUST_PROXY: "true"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "server", "-healthcheck"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  worker:
+    <<: *app
+    command: ["worker"]
+    environment:
+      <<: *app-env
+      CHROME_URL: ws://chrome:9222
+      APP_ORIGIN: https://${APP_DOMAIN}
+      MAIL_FROM: ${MAIL_FROM:?set MAIL_FROM in .env}
+      RESEND_API_KEY: ${RESEND_API_KEY:?set RESEND_API_KEY in .env}
+    networks: [default, capture]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      chrome:
+        condition: service_started
+
+  # Dumps the database to object storage once a day.
+  backup:
+    build: ./backup
+    image: links-backup:local
+    restart: unless-stopped
+    logging: *logging
+    environment: &backup-env
+      PGHOST: postgres
+      PGUSER: links
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: links
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+      AWS_DEFAULT_REGION: ${S3_REGION:-auto}
+      S3_ENDPOINT: ${S3_ENDPOINT}
+      BACKUP_BUCKET: ${BACKUP_BUCKET:?set BACKUP_BUCKET in .env}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-30}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+networks:
+  # No gateway: containers here can reach each other and nothing else.
+  capture:
+    internal: true
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

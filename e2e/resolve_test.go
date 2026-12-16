@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -37,9 +38,14 @@ func decodeResolvable(t *testing.T, resp response, wantCode int) apiResolvable {
 }
 
 func TestResolveAPI(t *testing.T) {
-	// The review is made by the default user, Developer, who owns it.
+	// The review is made by the shared owner, Developer.
 	reviewID, snapshotID := liveReview(t, commentFixtureURL)
-	developer, reviewer := devUsers(t, reviewID)
+	developer, reviewer := members(t, reviewID)
+	ownerAttr := regexp.MustCompile(`data-owner-id="([0-9a-f-]{36})"`).FindStringSubmatch(get(t, env(t, "BASE_URL")+"/reviews/"+reviewID).Body)
+	if ownerAttr == nil {
+		t.Fatal("the review page does not name its owner")
+	}
+	developerID := ownerAttr[1]
 	threadsPath := "/api/reviews/" + reviewID + "/threads"
 	start := func(t *testing.T, user string) apiResolvable {
 		t.Helper()
@@ -67,7 +73,7 @@ func TestResolveAPI(t *testing.T) {
 
 	t.Run("the owner's thread: another reviewer is refused", func(t *testing.T) {
 		thread := start(t, developer)
-		if thread.Status != "open" || thread.Resolved != nil || thread.AuthorID != developer {
+		if thread.Status != "open" || thread.Resolved != nil || thread.AuthorID != developerID {
 			t.Fatalf("new thread = %+v", thread)
 		}
 		path := "/api/threads/" + thread.ID
@@ -85,7 +91,7 @@ func TestResolveAPI(t *testing.T) {
 			time.Since(resolved.Resolved.At) > time.Minute {
 			t.Errorf("resolved thread = %+v", resolved)
 		}
-		if got := listed(t, thread.ID); got.Status != "resolved" || got.Resolved == nil || got.Resolved.By.ID != developer {
+		if got := listed(t, thread.ID); got.Status != "resolved" || got.Resolved == nil || got.Resolved.By.ID != developerID {
 			t.Errorf("listed thread = %+v", got)
 		}
 
@@ -142,20 +148,18 @@ func TestResolveAPI(t *testing.T) {
 
 func TestResolveAndReopenInABrowser(t *testing.T) {
 	reviewID, _ := liveReview(t, commentFixtureURL)
+	owner, reviewer := team(t)
+	members(t, reviewID)
 	tab := openBrowserTab(t)
 	tab.viewport(t, 1280, 800)
-	// Earlier tests may have left the browser acting as the other user.
+	// open signs the browser in as the person named and loads the review.
 	open := func(t *testing.T, name string) {
 		t.Helper()
+		tab.signIn(t, map[string]person{owner.Name: owner, reviewer.Name: reviewer}[name])
 		tab.navigate(t, appOriginInDocker+"/reviews/"+reviewID)
-		tab.waitFor(t, "the review to load", `document.getElementById("panel")?.dataset.loaded === "true" &&
-			document.querySelector("iframe#snapshot")?.dataset.sized === "true"`)
-		if eval[string](t, tab, `document.getElementById("acting-as").textContent`) != name {
-			tab.do(t, `document.querySelector(".dev-user button").click()`)
-		}
 		tab.waitFor(t, "the review to load as "+name, fmt.Sprintf(`document.getElementById("panel")?.dataset.loaded === "true" &&
 			document.querySelector("iframe#snapshot")?.dataset.sized === "true" &&
-			document.getElementById("acting-as")?.textContent === %q`, name))
+			document.getElementById("signed-in-as")?.textContent === %q`, name))
 	}
 	type state struct {
 		Cards        int    `json:"cards"`

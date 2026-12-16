@@ -9,8 +9,6 @@ import (
 	"image/png"
 	"io"
 	"net/http"
-	"net/url"
-	"regexp"
 	"testing"
 	"time"
 
@@ -18,26 +16,9 @@ import (
 	"github.com/chromedp/chromedp"
 )
 
-var (
-	actingUserAttr = regexp.MustCompile(`data-user-id="([0-9a-f-]{36})"`)
-	otherUserAttr  = regexp.MustCompile(`name="user" value="([0-9a-f-]{36})"`)
-)
-
-// devUsers returns the ids of the default stand-in user and of the other
-// one, read from a review page.
-func devUsers(t *testing.T, reviewID string) (developer, reviewer string) {
-	t.Helper()
-	body := get(t, env(t, "BASE_URL")+"/reviews/"+reviewID).Body
-	acting, other := actingUserAttr.FindStringSubmatch(body), otherUserAttr.FindStringSubmatch(body)
-	if acting == nil || other == nil {
-		t.Fatal("the review page does not name the two development users")
-	}
-	return acting[1], other[1]
-}
-
-// api sends a request to the app as one of the stand-in users. A body, if
+// api sends a request to the app with a person's session. A body, if
 // there is one, is sent as JSON.
-func api(t *testing.T, method, path, user string, body any, headers ...string) response {
+func api(t *testing.T, method, path, session string, body any, headers ...string) response {
 	t.Helper()
 	var reader io.Reader
 	if body != nil {
@@ -54,7 +35,9 @@ func api(t *testing.T, method, path, user string, body any, headers ...string) r
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	req.Header.Set("Cookie", "dev_user="+user)
+	if session != "" {
+		req.Header.Set("Cookie", sessionCookie+"="+session)
+	}
 	for i := 0; i+1 < len(headers); i += 2 {
 		req.Header.Set(headers[i], headers[i+1])
 	}
@@ -100,7 +83,7 @@ func decodeThread(t *testing.T, resp response, wantCode int) apiThread {
 
 func TestCommentsAPI(t *testing.T) {
 	reviewID, snapshotID := liveReview(t, commentFixtureURL)
-	developer, reviewer := devUsers(t, reviewID)
+	developer, reviewer := members(t, reviewID)
 	threadsPath := "/api/reviews/" + reviewID + "/threads"
 
 	thread := decodeThread(t, api(t, http.MethodPost, threadsPath, developer, object{
@@ -208,20 +191,6 @@ func TestCommentsAPI(t *testing.T) {
 			t.Errorf("reply to the removed thread: status %d, want 404", resp.Code)
 		}
 	})
-
-	t.Run("choosing who to act as", func(t *testing.T) {
-		chooser := env(t, "BASE_URL") + "/dev/user"
-		resp := do(t, http.MethodPost, chooser, url.Values{"user": {reviewer}, "review": {reviewID}})
-		if resp.Code != http.StatusSeeOther || resp.Header.Get("Location") != "/reviews/"+reviewID {
-			t.Errorf("status %d to %q", resp.Code, resp.Header.Get("Location"))
-		}
-		if cookie := resp.Header.Get("Set-Cookie"); !regexp.MustCompile(`^dev_user=` + reviewer + `;.*HttpOnly`).MatchString(cookie) {
-			t.Errorf("Set-Cookie = %q", cookie)
-		}
-		if resp := do(t, http.MethodPost, chooser, url.Values{"user": {reviewID}}); resp.Code != http.StatusBadRequest {
-			t.Errorf("unknown user: status %d, want 400", resp.Code)
-		}
-	})
 }
 
 // ---- In a browser -------------------------------------------------------
@@ -312,19 +281,23 @@ func (tab *browserTab) comments(t *testing.T) []shownComment {
 
 func TestRepliesEditAndDeleteInABrowser(t *testing.T) {
 	reviewID, _ := liveReview(t, commentFixtureURL)
+	owner, reviewer := team(t)
+	members(t, reviewID)
 	tab := openBrowserTab(t)
 	tab.viewport(t, 1280, 800)
 	tab.navigate(t, appOriginInDocker+"/reviews/"+reviewID)
 	ready := func(name string) string {
 		return fmt.Sprintf(`document.getElementById("panel")?.dataset.loaded === "true" &&
 			document.querySelector("iframe#snapshot")?.dataset.sized === "true" &&
-			document.getElementById("acting-as")?.textContent === %q`, name)
+			document.getElementById("signed-in-as")?.textContent === %q`, name)
 	}
-	// actAs switches to the other stand-in user, which reloads the page.
+	// actAs signs the browser in as the other person and loads the review
+	// again.
 	actAs := func(t *testing.T, name string) {
 		t.Helper()
-		tab.do(t, `document.querySelector(".dev-user button").click()`)
-		tab.waitFor(t, "the page to reload as "+name, ready(name))
+		tab.signIn(t, map[string]person{owner.Name: owner, reviewer.Name: reviewer}[name])
+		tab.navigate(t, appOriginInDocker+"/reviews/"+reviewID)
+		tab.waitFor(t, "the page to load as "+name, ready(name))
 		tab.waitFor(t, "the thread to be placed", `document.querySelector('.thread[data-anchored="true"]') !== null`)
 	}
 	count := func(n int) string {

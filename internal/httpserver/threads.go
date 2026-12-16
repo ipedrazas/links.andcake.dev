@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/ipedrazas/links.andcake.dev/internal/auth"
 	"github.com/ipedrazas/links.andcake.dev/internal/reviews"
 )
 
@@ -21,12 +22,12 @@ const maxCommentRequest = 128 << 10
 
 const notFoundMessage = "That could not be found. It may have been deleted."
 
-func (a *App) listThreads(w http.ResponseWriter, r *http.Request) {
+func (a *App) listThreads(w http.ResponseWriter, r *http.Request, user auth.User) {
 	reviewID, ok := a.pathID(w, r)
 	if !ok {
 		return
 	}
-	threads, err := a.Reviews.ListThreads(r.Context(), reviewID)
+	threads, err := a.Reviews.ListThreads(r.Context(), reviewID, user.ID)
 	if err != nil {
 		a.apiError(w, err)
 		return
@@ -41,7 +42,7 @@ type createThreadRequest struct {
 	Body       string         `json:"body"`
 }
 
-func (a *App) createThread(w http.ResponseWriter, r *http.Request) {
+func (a *App) createThread(w http.ResponseWriter, r *http.Request, user auth.User) {
 	reviewID, ok := a.pathID(w, r)
 	if !ok {
 		return
@@ -50,7 +51,7 @@ func (a *App) createThread(w http.ResponseWriter, r *http.Request) {
 	if !a.decode(w, r, maxThreadRequest, &request) {
 		return
 	}
-	thread, err := a.Reviews.CreateThread(r.Context(), reviewID, a.user(r).ID, reviews.NewThread{
+	thread, err := a.Reviews.CreateThread(r.Context(), reviewID, user.ID, reviews.NewThread{
 		SnapshotID: request.SnapshotID,
 		Target:     request.Target,
 		Body:       request.Body,
@@ -66,7 +67,7 @@ type commentRequest struct {
 	Body string `json:"body"`
 }
 
-func (a *App) replyToThread(w http.ResponseWriter, r *http.Request) {
+func (a *App) replyToThread(w http.ResponseWriter, r *http.Request, user auth.User) {
 	threadID, ok := a.pathID(w, r)
 	if !ok {
 		return
@@ -75,7 +76,7 @@ func (a *App) replyToThread(w http.ResponseWriter, r *http.Request) {
 	if !a.decode(w, r, maxCommentRequest, &request) {
 		return
 	}
-	thread, err := a.Reviews.Reply(r.Context(), threadID, a.user(r).ID, request.Body)
+	thread, err := a.Reviews.Reply(r.Context(), threadID, user.ID, request.Body)
 	if err != nil {
 		a.apiError(w, err)
 		return
@@ -83,7 +84,7 @@ func (a *App) replyToThread(w http.ResponseWriter, r *http.Request) {
 	a.json(w, http.StatusCreated, thread)
 }
 
-func (a *App) editComment(w http.ResponseWriter, r *http.Request) {
+func (a *App) editComment(w http.ResponseWriter, r *http.Request, user auth.User) {
 	commentID, ok := a.pathID(w, r)
 	if !ok {
 		return
@@ -92,7 +93,7 @@ func (a *App) editComment(w http.ResponseWriter, r *http.Request) {
 	if !a.decode(w, r, maxCommentRequest, &request) {
 		return
 	}
-	thread, err := a.Reviews.EditComment(r.Context(), commentID, a.user(r).ID, request.Body)
+	thread, err := a.Reviews.EditComment(r.Context(), commentID, user.ID, request.Body)
 	if err != nil {
 		a.apiError(w, err)
 		return
@@ -103,13 +104,13 @@ func (a *App) editComment(w http.ResponseWriter, r *http.Request) {
 // settleThread returns the handler for resolving or reopening a thread.
 // These requests have no body, so unlike the others they do not have the
 // JSON content type as a barrier; the cross-origin check covers them.
-func (a *App) settleThread(settle func(ctx context.Context, threadID, userID uuid.UUID) (*reviews.Thread, error)) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
+func (a *App) settleThread(settle func(ctx context.Context, threadID, userID uuid.UUID) (*reviews.Thread, error)) userHandler {
+	return func(w http.ResponseWriter, r *http.Request, user auth.User) {
 		threadID, ok := a.pathID(w, r)
 		if !ok {
 			return
 		}
-		thread, err := settle(r.Context(), threadID, a.user(r).ID)
+		thread, err := settle(r.Context(), threadID, user.ID)
 		if err != nil {
 			a.apiError(w, err)
 			return
@@ -120,12 +121,12 @@ func (a *App) settleThread(settle func(ctx context.Context, threadID, userID uui
 
 // deleteComment answers with the comment's thread as it now stands, or with
 // no content if the thread went with its last comment.
-func (a *App) deleteComment(w http.ResponseWriter, r *http.Request) {
+func (a *App) deleteComment(w http.ResponseWriter, r *http.Request, user auth.User) {
 	commentID, ok := a.pathID(w, r)
 	if !ok {
 		return
 	}
-	thread, err := a.Reviews.DeleteComment(r.Context(), commentID, a.user(r).ID)
+	thread, err := a.Reviews.DeleteComment(r.Context(), commentID, user.ID)
 	if err != nil {
 		a.apiError(w, err)
 		return

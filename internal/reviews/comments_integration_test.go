@@ -37,7 +37,7 @@ func (f *fixture) reply(t *testing.T, thread *reviews.Thread, author uuid.UUID, 
 // listed returns the review's threads as a fresh read shows them.
 func (f *fixture) listed(t *testing.T, review *reviews.Review) []reviews.Thread {
 	t.Helper()
-	threads, err := f.service.ListThreads(t.Context(), review.ID)
+	threads, err := f.service.ListThreads(t.Context(), review.ID, f.owner)
 	if err != nil {
 		t.Fatalf("ListThreads: %v", err)
 	}

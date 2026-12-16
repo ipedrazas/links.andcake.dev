@@ -14,15 +14,7 @@
         · captured <time datetime="{{.CapturedAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.CapturedAt.Format "2 Jan 2006, 15:04 MST"}}</time>
       {{end}}
     </p>
-    {{if .OtherUsers}}
-      <form class="dev-user" method="post" action="/dev/user">
-        <input type="hidden" name="review" value="{{.ID}}">
-        <span>No sign-in yet. Acting as <strong id="acting-as">{{.User.Name}}</strong>.</span>
-        {{range .OtherUsers}}
-          <button class="secondary" name="user" value="{{.ID}}">Switch to {{.Name}}</button>
-        {{end}}
-      </form>
-    {{end}}
+    {{template "account" .User}}
   </header>
 
   {{if and .FrameURL (not .Live)}}

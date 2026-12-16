@@ -1,0 +1,18 @@
+# Two sites on two unrelated domains. Snapshots are other people's pages;
+# keeping them on another domain keeps them away from the app's cookies.
+
+(common) {
+	encode zstd gzip
+	header Strict-Transport-Security "max-age=31536000"
+	header -Server
+}
+
+{$APP_DOMAIN} {
+	import common
+	reverse_proxy server:8080
+}
+
+{$SNAPSHOT_DOMAIN} {
+	import common
+	reverse_proxy server:8081
+}

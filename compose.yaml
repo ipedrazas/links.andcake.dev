@@ -43,7 +43,8 @@ services:
     volumes:
       - objectdata:/data
 
-  # Catches outgoing email; web UI on http://localhost:8025. Unused until phase 8.
+  # Catches outgoing email, sign-in links included; read it at
+  # http://localhost:8025.
   mailpit:
     image: axllent/mailpit:v1.35
     ports:
@@ -106,11 +107,17 @@ services:
     environment:
       <<: *app-env
       CHROME_URL: ws://chrome:9222
+      # Sign-in links point here.
+      APP_ORIGIN: http://localhost:${SERVER_PORT:-8080}
+      MAIL_FROM: Snapshot & Comment <links@localhost>
+      SMTP_ADDR: mailpit:1025
     networks: [default, capture]
     depends_on:
       migrate:
         condition: service_completed_successfully
       objectstore:
+        condition: service_started
+      mailpit:
         condition: service_started
       chrome:
         condition: service_started

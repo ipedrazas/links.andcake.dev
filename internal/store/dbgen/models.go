@@ -36,6 +36,31 @@ type Event struct {
 	CreatedAt time.Time
 }
 
+type LoginToken struct {
+	TokenHash   []byte
+	UserID      uuid.UUID
+	DisplayName *string
+	SourceUrl   *string
+	ExpiresAt   time.Time
+	UsedAt      *time.Time
+	CreatedAt   time.Time
+}
+
+type Member struct {
+	ReviewID  uuid.UUID
+	UserID    uuid.UUID
+	Role      string
+	InvitedAt time.Time
+	JoinedAt  *time.Time
+	RemovedAt *time.Time
+}
+
+type RateLimit struct {
+	Key         string
+	WindowStart time.Time
+	Count       int32
+}
+
 type Review struct {
 	ID                uuid.UUID
 	OwnerID           uuid.UUID
@@ -45,6 +70,13 @@ type Review struct {
 	DisabledAt        *time.Time
 	CreatedAt         time.Time
 	EventSeq          int64
+}
+
+type Session struct {
+	TokenHash []byte
+	UserID    uuid.UUID
+	CreatedAt time.Time
+	ExpiresAt time.Time
 }
 
 type Snapshot struct {

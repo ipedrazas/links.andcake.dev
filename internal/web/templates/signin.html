@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  {{template "head"}}
+  <title>Sign in · Snapshot &amp; Comment</title>
+</head>
+<body>
+  <main class="start">
+    <h1>Sign in</h1>
+    <p>Enter the email address you used before. We send it a link that signs you in; there is no password.</p>
+    <form class="start-form" method="post" action="/auth/links">
+      <label for="email">Your email</label>
+      <div class="row">
+        <input id="email" name="email" type="email" autocomplete="email" required autofocus value="{{.Email}}"
+               {{if .Error}}aria-invalid="true" aria-describedby="email-error"{{end}}>
+        <button type="submit">Send link</button>
+      </div>
+      {{if .Error}}<p id="email-error" class="error" role="alert">{{.Error}}</p>{{end}}
+    </form>
+    <p class="hint">New here? <a href="/">Start a review</a> and you get an account with it.</p>
+  </main>
+</body>
+</html>

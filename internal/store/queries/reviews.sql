@@ -90,3 +90,25 @@ SELECT a.*
 FROM assets a
 JOIN snapshot_assets sa ON sa.asset_hash = a.hash
 WHERE sa.snapshot_id = $1 AND a.hash = $2;
+
+-- name: AddMember :exec
+-- Makes a user a member of a review. Someone who was removed is a member
+-- again.
+INSERT INTO members (review_id, user_id, role, joined_at)
+VALUES ($1, $2, $3, now())
+ON CONFLICT (review_id, user_id) DO UPDATE SET removed_at = NULL;
+
+-- name: IsMember :one
+SELECT EXISTS (
+    SELECT 1 FROM members
+    WHERE review_id = $1 AND user_id = $2 AND removed_at IS NULL
+);
+
+-- name: ListReviewsForUser :many
+-- The reviews a user may open, newest first.
+SELECT r.id, r.title, r.source_url, r.created_at, m.role
+FROM members m
+JOIN reviews r ON r.id = m.review_id
+WHERE m.user_id = $1 AND m.removed_at IS NULL AND r.current_snapshot_id IS NOT NULL
+ORDER BY r.created_at DESC
+LIMIT 100;

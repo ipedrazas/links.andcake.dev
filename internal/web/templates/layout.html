@@ -4,3 +4,10 @@
 <meta name="robots" content="noindex">
 <link rel="stylesheet" href="/static/app.css">
 {{end}}
+
+{{define "account"}}
+<form class="account" method="post" action="/auth/signout">
+  <span>Signed in as <strong id="signed-in-as">{{.Name}}</strong></span>
+  <button class="secondary">Sign out</button>
+</form>
+{{end}}

@@ -45,9 +45,12 @@ a { color: var(--accent); }
 
 .row { display: flex; gap: 0.5rem; flex-wrap: wrap; }
 
-input[type="url"] {
+input[type="url"],
+input[type="email"],
+input[type="text"] {
   flex: 1 1 16rem;
   min-width: 0;
+  max-width: 100%;
   padding: 0.6rem 0.75rem;
   font: inherit;
   color: inherit;
@@ -70,6 +73,33 @@ button {
 }
 
 .error { margin: 0.5rem 0 0; color: var(--error); }
+
+.start .hint, .hint { margin: 0.35rem 0 0; font-size: 0.875rem; color: var(--muted); }
+
+/* Outside a row, a field takes the width of the form. */
+.start-form > input { display: block; width: 100%; }
+.start-form > button { margin-top: 1.5rem; }
+.start-form > button + .hint { margin-top: 1rem; }
+
+.your-reviews { margin-top: 3rem; }
+.your-reviews h2 { margin: 0 0 0.5rem; font-size: 1.1rem; }
+.your-reviews ul { margin: 0; padding: 0; list-style: none; }
+.your-reviews li { padding: 0.6rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.your-reviews .hint { display: block; }
+
+/* Who is signed in, with the way out. */
+.account {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 0.4rem 0 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.account button { padding: 0.15rem 0.5rem; font-size: 0.8rem; }
+.start .account { justify-content: flex-end; margin: 0 0 2rem; }
 
 .review-header {
   padding: 0.75rem 1.25rem;
@@ -254,18 +284,6 @@ button.link:hover { text-decoration: underline; }
 .resolved-toggle[hidden] { display: none; }
 .thread form.composer { margin-top: 0.4rem; cursor: default; }
 .thread .composer .error { margin: 0 0 0.5rem; }
-
-.dev-user {
-  display: flex;
-  gap: 0.6rem;
-  align-items: center;
-  flex-wrap: wrap;
-  margin: 0.4rem 0 0;
-  font-size: 0.8rem;
-  color: var(--muted);
-}
-
-.dev-user button { padding: 0.15rem 0.5rem; font-size: 0.8rem; }
 
 .composer textarea {
   display: block;

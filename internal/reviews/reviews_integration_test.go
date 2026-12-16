@@ -99,7 +99,8 @@ type fixture struct {
 	queries  *dbgen.Queries
 	service  *reviews.Service
 	owner    uuid.UUID
-	other    uuid.UUID
+	other    uuid.UUID // a reviewer on every review made with create
+	stranger uuid.UUID // a member of nothing
 	browser  *fakeBrowser
 	store    *memoryStore
 	capturer *reviews.Capturer
@@ -114,18 +115,21 @@ func setup(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatalf("NewQueue: %v", err)
 	}
-	users, err := reviews.DevUsers(t.Context(), pool)
-	if err != nil {
-		t.Fatalf("DevUsers: %v", err)
-	}
 	f := &fixture{
 		pool:    pool,
 		queries: dbgen.New(pool),
 		service: reviews.NewService(pool, queue),
-		owner:   users[0].ID,
-		other:   users[1].ID,
 		browser: &fakeBrowser{snapshot: frozenPage()},
 		store:   newMemoryStore(),
+	}
+	for name, id := range map[string]*uuid.UUID{"Developer": &f.owner, "Reviewer": &f.other, "Stranger": &f.stranger} {
+		user, err := f.queries.CreateUser(t.Context(), dbgen.CreateUserParams{
+			Email: strings.ToLower(name) + "@example.com", DisplayName: &name,
+		})
+		if err != nil {
+			t.Fatalf("create user: %v", err)
+		}
+		*id = user.ID
 	}
 	f.capturer = reviews.NewCapturer(pool, f.browser, f.store, logger)
 	return f
@@ -136,6 +140,10 @@ func (f *fixture) create(t *testing.T) *reviews.Review {
 	review, err := f.service.Create(t.Context(), f.owner, "https://example.com/post")
 	if err != nil {
 		t.Fatalf("Create: %v", err)
+	}
+	err = f.queries.AddMember(t.Context(), dbgen.AddMemberParams{ReviewID: review.ID, UserID: f.other, Role: "reviewer"})
+	if err != nil {
+		t.Fatalf("AddMember: %v", err)
 	}
 	return review
 }
@@ -165,7 +173,7 @@ func TestCreate(t *testing.T) {
 			t.Errorf("%d capture jobs queued, want 1", got)
 		}
 
-		loaded, err := f.service.Get(t.Context(), review.ID)
+		loaded, err := f.service.Get(t.Context(), review.ID, f.owner)
 		if err != nil {
 			t.Fatalf("Get: %v", err)
 		}
@@ -187,7 +195,7 @@ func TestCreate(t *testing.T) {
 	})
 
 	t.Run("an unknown review is not found", func(t *testing.T) {
-		if _, err := f.service.Get(t.Context(), uuid.New()); !errors.Is(err, reviews.ErrNotFound) {
+		if _, err := f.service.Get(t.Context(), uuid.New(), f.owner); !errors.Is(err, reviews.ErrNotFound) {
 			t.Errorf("error = %v, want ErrNotFound", err)
 		}
 	})
@@ -201,7 +209,7 @@ func TestCaptureStoresTheSnapshot(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	loaded, err := f.service.Get(t.Context(), review.ID)
+	loaded, err := f.service.Get(t.Context(), review.ID, f.owner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +310,7 @@ func TestCaptureFailuresAreRecordedWithAReason(t *testing.T) {
 				t.Error("Run returned no error for the logs")
 			}
 
-			loaded, err := f.service.Get(t.Context(), review.ID)
+			loaded, err := f.service.Get(t.Context(), review.ID, f.owner)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -338,7 +346,7 @@ func TestCaptureRecordsFailureEvenWhenCancelled(t *testing.T) {
 		t.Fatal("test setup: the context was not cancelled")
 	}
 
-	loaded, err := f.service.Get(t.Context(), review.ID)
+	loaded, err := f.service.Get(t.Context(), review.ID, f.owner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +357,7 @@ func TestCaptureRecordsFailureEvenWhenCancelled(t *testing.T) {
 
 func (f *fixture) get(t *testing.T, id uuid.UUID) *reviews.Review {
 	t.Helper()
-	review, err := f.service.Get(t.Context(), id)
+	review, err := f.service.Get(t.Context(), id, f.owner)
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
@@ -374,7 +382,7 @@ func TestAccept(t *testing.T) {
 			t.Fatalf("before accepting: live=%v canRetry=%v, want false, true", preview.Live(), preview.CanRetry())
 		}
 
-		if err := f.service.Accept(t.Context(), review.ID, preview.Snapshot.ID); err != nil {
+		if err := f.service.Accept(t.Context(), review.ID, preview.Snapshot.ID, f.owner); err != nil {
 			t.Fatalf("Accept: %v", err)
 		}
 		live := f.get(t, review.ID)
@@ -383,7 +391,7 @@ func TestAccept(t *testing.T) {
 		}
 
 		// Accepting again changes nothing.
-		if err := f.service.Accept(t.Context(), review.ID, preview.Snapshot.ID); err != nil {
+		if err := f.service.Accept(t.Context(), review.ID, preview.Snapshot.ID, f.owner); err != nil {
 			t.Errorf("second Accept: %v", err)
 		}
 		if again := f.get(t, review.ID); !again.Snapshot.AcceptedAt.Equal(*live.Snapshot.AcceptedAt) {
@@ -391,20 +399,20 @@ func TestAccept(t *testing.T) {
 		}
 
 		// And an accepted review cannot be thrown away by a retry.
-		if err := f.service.Retry(t.Context(), review.ID); !errors.Is(err, reviews.ErrConflict) {
+		if err := f.service.Retry(t.Context(), review.ID, f.owner); !errors.Is(err, reviews.ErrConflict) {
 			t.Errorf("Retry after accept: %v, want ErrConflict", err)
 		}
 	})
 
 	t.Run("only a finished capture can be accepted", func(t *testing.T) {
 		review := f.create(t)
-		if err := f.service.Accept(t.Context(), review.ID, review.Snapshot.ID); !errors.Is(err, reviews.ErrConflict) {
+		if err := f.service.Accept(t.Context(), review.ID, review.Snapshot.ID, f.owner); !errors.Is(err, reviews.ErrConflict) {
 			t.Errorf("accepting a pending snapshot: %v, want ErrConflict", err)
 		}
 
 		failing := reviews.NewCapturer(f.pool, &fakeBrowser{err: capture.ErrTooLarge}, f.store, slog.New(slog.DiscardHandler))
 		_ = failing.Run(t.Context(), review.Snapshot.ID)
-		if err := f.service.Accept(t.Context(), review.ID, review.Snapshot.ID); !errors.Is(err, reviews.ErrConflict) {
+		if err := f.service.Accept(t.Context(), review.ID, review.Snapshot.ID, f.owner); !errors.Is(err, reviews.ErrConflict) {
 			t.Errorf("accepting a failed snapshot: %v, want ErrConflict", err)
 		}
 		if f.get(t, review.ID).Live() {
@@ -415,17 +423,17 @@ func TestAccept(t *testing.T) {
 	t.Run("a snapshot that has been replaced cannot be accepted", func(t *testing.T) {
 		review := f.create(t)
 		f.capture(t, review)
-		if err := f.service.Retry(t.Context(), review.ID); err != nil {
+		if err := f.service.Retry(t.Context(), review.ID, f.owner); err != nil {
 			t.Fatalf("Retry: %v", err)
 		}
 		f.capture(t, review)
 
-		if err := f.service.Accept(t.Context(), review.ID, review.Snapshot.ID); !errors.Is(err, reviews.ErrConflict) {
+		if err := f.service.Accept(t.Context(), review.ID, review.Snapshot.ID, f.owner); !errors.Is(err, reviews.ErrConflict) {
 			t.Errorf("accepting the old snapshot: %v, want ErrConflict", err)
 		}
 		other := f.create(t)
 		f.capture(t, other)
-		if err := f.service.Accept(t.Context(), review.ID, other.Snapshot.ID); !errors.Is(err, reviews.ErrConflict) {
+		if err := f.service.Accept(t.Context(), review.ID, other.Snapshot.ID, f.owner); !errors.Is(err, reviews.ErrConflict) {
 			t.Errorf("accepting another review's snapshot: %v, want ErrConflict", err)
 		}
 		if f.get(t, review.ID).Live() || f.get(t, other.ID).Live() {
@@ -434,10 +442,10 @@ func TestAccept(t *testing.T) {
 	})
 
 	t.Run("unknown review", func(t *testing.T) {
-		if err := f.service.Accept(t.Context(), uuid.New(), uuid.New()); !errors.Is(err, reviews.ErrNotFound) {
+		if err := f.service.Accept(t.Context(), uuid.New(), uuid.New(), f.owner); !errors.Is(err, reviews.ErrNotFound) {
 			t.Errorf("Accept: %v, want ErrNotFound", err)
 		}
-		if err := f.service.Retry(t.Context(), uuid.New()); !errors.Is(err, reviews.ErrNotFound) {
+		if err := f.service.Retry(t.Context(), uuid.New(), f.owner); !errors.Is(err, reviews.ErrNotFound) {
 			t.Errorf("Retry: %v, want ErrNotFound", err)
 		}
 	})
@@ -451,7 +459,7 @@ func TestRetry(t *testing.T) {
 		f.capture(t, review)
 		jobs := f.pendingCaptureJobs(t)
 
-		if err := f.service.Retry(t.Context(), review.ID); err != nil {
+		if err := f.service.Retry(t.Context(), review.ID, f.owner); err != nil {
 			t.Fatalf("Retry: %v", err)
 		}
 		retried := f.get(t, review.ID)
@@ -467,7 +475,7 @@ func TestRetry(t *testing.T) {
 		}
 
 		// While the new capture runs, a second retry is turned away.
-		if err := f.service.Retry(t.Context(), review.ID); !errors.Is(err, reviews.ErrConflict) {
+		if err := f.service.Retry(t.Context(), review.ID, f.owner); !errors.Is(err, reviews.ErrConflict) {
 			t.Errorf("Retry during a capture: %v, want ErrConflict", err)
 		}
 	})
@@ -480,7 +488,7 @@ func TestRetry(t *testing.T) {
 			t.Fatalf("failed review: status %q canRetry %v", failed.Snapshot.Status, failed.CanRetry())
 		}
 
-		if err := f.service.Retry(t.Context(), review.ID); err != nil {
+		if err := f.service.Retry(t.Context(), review.ID, f.owner); err != nil {
 			t.Fatalf("Retry: %v", err)
 		}
 		f.capture(t, review)
@@ -496,7 +504,7 @@ func TestRetry(t *testing.T) {
 		var wg sync.WaitGroup
 		results := make([]error, 8)
 		for i := range results {
-			wg.Go(func() { results[i] = f.service.Retry(context.Background(), review.ID) })
+			wg.Go(func() { results[i] = f.service.Retry(context.Background(), review.ID, f.owner) })
 		}
 		wg.Wait()
 
@@ -522,13 +530,13 @@ func TestAcceptanceStats(t *testing.T) {
 	failing := reviews.NewCapturer(f.pool, &fakeBrowser{err: capture.ErrTooLarge}, f.store, slog.New(slog.DiscardHandler))
 	accept := func(review *reviews.Review) {
 		t.Helper()
-		if err := f.service.Accept(t.Context(), review.ID, f.get(t, review.ID).Snapshot.ID); err != nil {
+		if err := f.service.Accept(t.Context(), review.ID, f.get(t, review.ID).Snapshot.ID, f.owner); err != nil {
 			t.Fatalf("Accept: %v", err)
 		}
 	}
 	retry := func(review *reviews.Review) {
 		t.Helper()
-		if err := f.service.Retry(t.Context(), review.ID); err != nil {
+		if err := f.service.Retry(t.Context(), review.ID, f.owner); err != nil {
 			t.Fatalf("Retry: %v", err)
 		}
 	}
@@ -581,7 +589,7 @@ func (f *fixture) liveReview(t *testing.T) *reviews.Review {
 	t.Helper()
 	review := f.create(t)
 	f.capture(t, review)
-	if err := f.service.Accept(t.Context(), review.ID, review.Snapshot.ID); err != nil {
+	if err := f.service.Accept(t.Context(), review.ID, review.Snapshot.ID, f.owner); err != nil {
 		t.Fatalf("Accept: %v", err)
 	}
 	return f.get(t, review.ID)
@@ -612,7 +620,7 @@ func TestThreads(t *testing.T) {
 			t.Errorf("first comment = %+v", got)
 		}
 
-		listed, err := f.service.ListThreads(t.Context(), review.ID)
+		listed, err := f.service.ListThreads(t.Context(), review.ID, f.owner)
 		if err != nil {
 			t.Fatalf("ListThreads: %v", err)
 		}
@@ -652,7 +660,7 @@ func TestThreads(t *testing.T) {
 		long := strings.Repeat("é", reviews.MaxCommentLength)
 		comment(t, passage("at the limit", 500), long) // the limit counts characters, not bytes
 
-		before, err := f.service.ListThreads(t.Context(), review.ID)
+		before, err := f.service.ListThreads(t.Context(), review.ID, f.owner)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -687,7 +695,7 @@ func TestThreads(t *testing.T) {
 			}
 		}
 
-		after, err := f.service.ListThreads(t.Context(), review.ID)
+		after, err := f.service.ListThreads(t.Context(), review.ID, f.owner)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -752,10 +760,91 @@ func TestNoCommentsBeforeAccepting(t *testing.T) {
 	if err := attempt(review); !errors.Is(err, reviews.ErrConflict) {
 		t.Errorf("on a preview: error = %v, want ErrConflict", err)
 	}
-	if err := f.service.Accept(t.Context(), review.ID, review.Snapshot.ID); err != nil {
+	if err := f.service.Accept(t.Context(), review.ID, review.Snapshot.ID, f.owner); err != nil {
 		t.Fatal(err)
 	}
 	if err := attempt(review); err != nil {
 		t.Errorf("once accepted: %v", err)
 	}
 }
+
+// A review exists only for its members, and some things only for its owner.
+func TestAccess(t *testing.T) {
+	f := setup(t)
+	review := f.liveReview(t)
+	thread := f.thread(t, review, "A comment.")
+	ctx := t.Context()
+
+	t.Run("to someone who is not a member the review does not exist", func(t *testing.T) {
+		target := passage("Selected words", 4)
+		for name, err := range map[string]error{
+			"get":     second(f.service.Get(ctx, review.ID, f.stranger)),
+			"list":    second(f.service.ListThreads(ctx, review.ID, f.stranger)),
+			"accept":  f.service.Accept(ctx, review.ID, review.Snapshot.ID, f.stranger),
+			"retry":   f.service.Retry(ctx, review.ID, f.stranger),
+			"comment": second(f.service.CreateThread(ctx, review.ID, f.stranger, reviews.NewThread{SnapshotID: review.Snapshot.ID, Target: target, Body: "Hi"})),
+			"reply":   second(f.service.Reply(ctx, thread.ID, f.stranger, "Hi")),
+			"edit":    second(f.service.EditComment(ctx, thread.Comments[0].ID, f.stranger, "Hi")),
+			"delete":  second(f.service.DeleteComment(ctx, thread.Comments[0].ID, f.stranger)),
+			"resolve": second(f.service.Resolve(ctx, thread.ID, f.stranger)),
+			"reopen":  second(f.service.Reopen(ctx, thread.ID, f.stranger)),
+		} {
+			if !errors.Is(err, reviews.ErrNotFound) {
+				t.Errorf("%s: error %v, want ErrNotFound", name, err)
+			}
+		}
+		if got := f.listed(t, review); len(got) != 1 || bodies(got[0]) != "A comment." {
+			t.Errorf("the stranger changed something: %+v", got)
+		}
+	})
+
+	t.Run("a member who is not the owner cannot accept or capture again", func(t *testing.T) {
+		preview := f.create(t)
+		f.capture(t, preview)
+		preview = f.get(t, preview.ID)
+		if err := f.service.Accept(ctx, preview.ID, preview.Snapshot.ID, f.other); !errors.Is(err, reviews.ErrForbidden) {
+			t.Errorf("accept: error %v, want ErrForbidden", err)
+		}
+		if err := f.service.Retry(ctx, preview.ID, f.other); !errors.Is(err, reviews.ErrForbidden) {
+			t.Errorf("retry: error %v, want ErrForbidden", err)
+		}
+		if after := f.get(t, preview.ID); after.Live() || after.Snapshot.ID != preview.Snapshot.ID {
+			t.Errorf("the review changed: %+v", after.Snapshot)
+		}
+	})
+
+	t.Run("a removed member is a stranger again", func(t *testing.T) {
+		_, err := f.pool.Exec(ctx, `UPDATE members SET removed_at = now() WHERE review_id = $1 AND user_id = $2`, review.ID, f.other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.service.Get(ctx, review.ID, f.other); !errors.Is(err, reviews.ErrNotFound) {
+			t.Errorf("get: error %v, want ErrNotFound", err)
+		}
+		if _, err := f.service.Reply(ctx, thread.ID, f.other, "Still here?"); !errors.Is(err, reviews.ErrNotFound) {
+			t.Errorf("reply: error %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("a person's list has the reviews they are a member of", func(t *testing.T) {
+		mine, err := f.service.ListFor(ctx, f.owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(mine) != 2 || !mine[0].Owned || !mine[0].CreatedAt.After(mine[1].CreatedAt) || mine[1].ID != review.ID {
+			t.Errorf("owner's list = %+v, want both reviews, newest first", mine)
+		}
+		theirs, err := f.service.ListFor(ctx, f.other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(theirs) != 1 || theirs[0].Owned || theirs[0].ID == review.ID {
+			t.Errorf("reviewer's list = %+v, want only the review they were not removed from", theirs)
+		}
+		if none, err := f.service.ListFor(ctx, f.stranger); err != nil || len(none) != 0 {
+			t.Errorf("stranger's list = %+v, %v", none, err)
+		}
+	})
+}
+
+func second[T any](_ T, err error) error { return err }

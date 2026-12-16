@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,5 +72,38 @@ func TestVerifyRejects(t *testing.T) {
 func TestNewSignerRejectsShortKeys(t *testing.T) {
 	if _, err := NewSigner(make([]byte, 31)); err == nil {
 		t.Error("a 31-byte key was accepted")
+	}
+}
+
+// A token is 56 bytes, so its last character carries four bits and two to
+// spare. Whatever that character is, no other may stand in for it.
+func TestEveryOtherSpellingOfATokenIsRefused(t *testing.T) {
+	signer, err := NewSigner([]byte(strings.Repeat("k", 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	seen := map[byte]bool{}
+	// Different snapshots give different last characters; try enough to
+	// meet most of the sixteen there can be.
+	for range 200 {
+		token := signer.Issue(uuid.New(), time.Minute)
+		if _, err := signer.Verify(token); err != nil {
+			t.Fatalf("a fresh token is refused: %v", err)
+		}
+		last := token[len(token)-1]
+		seen[last] = true
+		for i := range len(alphabet) {
+			if alphabet[i] == last {
+				continue
+			}
+			altered := token[:len(token)-1] + string(alphabet[i])
+			if _, err := signer.Verify(altered); err == nil {
+				t.Fatalf("token ending %q is also accepted ending %q", last, alphabet[i])
+			}
+		}
+	}
+	if len(seen) < 8 {
+		t.Errorf("only %d different last characters were tried", len(seen))
 	}
 }

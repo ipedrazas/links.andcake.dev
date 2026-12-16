@@ -100,6 +100,10 @@ tasks:
       BASE_URL: 'http://localhost:{{.SERVER_PORT | default "8080"}}'
       SNAPSHOT_URL: 'http://localhost:{{.SNAPSHOT_PORT | default "8081"}}'
       BROWSER_URL: 'ws://127.0.0.1:{{.CHROME_PORT | default "9222"}}'
+      # Where sign-in emails are caught, and the stack's database: the tests
+      # read the first and set up accounts in the second.
+      MAILPIT_URL: 'http://localhost:{{.MAILPIT_UI_PORT | default "8025"}}'
+      DATABASE_URL: 'postgres://links:links@localhost:{{.POSTGRES_PORT | default "5432"}}/links?sslmode=disable'
     cmds:
       - "{{.E2E_COMPOSE}} up --build --detach --wait"
       # The test browser remembers where the server was; after a rebuild the
@@ -111,6 +115,23 @@ tasks:
     desc: Show the logs of the end-to-end stack
     cmds:
       - "{{.E2E_COMPOSE}} logs --no-color"
+
+  backup:drill:
+    desc: Back up the local stack's database, restore the backup into a scratch database and compare the two
+    vars:
+      RUN: >-
+        docker run --rm --network links_default
+        -e PGHOST=postgres -e PGUSER=links -e PGPASSWORD=links -e PGDATABASE=links
+        -e AWS_ACCESS_KEY_ID=links -e AWS_SECRET_ACCESS_KEY=links-secret -e AWS_DEFAULT_REGION=us-east-1
+        -e S3_ENDPOINT=http://objectstore:7070 -e BACKUP_BUCKET=backups
+    cmds:
+      - docker build --quiet --tag links-backup:dev deploy/backup
+      - cmd: "{{.RUN}} --entrypoint aws links-backup:dev --endpoint-url http://objectstore:7070 s3 mb s3://backups"
+        ignore_error: true # the bucket is there from an earlier drill
+      - "{{.RUN}} links-backup:dev once"
+      - "{{.RUN}} --entrypoint restore.sh links-backup:dev latest links_restore_drill"
+      - "{{.RUN}} --entrypoint verify.sh links-backup:dev links links_restore_drill"
+      - "{{.RUN}} --entrypoint psql links-backup:dev -d postgres -qc 'DROP DATABASE links_restore_drill'"
 
   build:
     desc: Build the application image

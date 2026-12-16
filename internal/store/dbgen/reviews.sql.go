@@ -51,6 +51,25 @@ func (q *Queries) AcceptanceStats(ctx context.Context) (AcceptanceStatsRow, erro
 	return i, err
 }
 
+const addMember = `-- name: AddMember :exec
+INSERT INTO members (review_id, user_id, role, joined_at)
+VALUES ($1, $2, $3, now())
+ON CONFLICT (review_id, user_id) DO UPDATE SET removed_at = NULL
+`
+
+type AddMemberParams struct {
+	ReviewID uuid.UUID
+	UserID   uuid.UUID
+	Role     string
+}
+
+// Makes a user a member of a review. Someone who was removed is a member
+// again.
+func (q *Queries) AddMember(ctx context.Context, arg AddMemberParams) error {
+	_, err := q.db.Exec(ctx, addMember, arg.ReviewID, arg.UserID, arg.Role)
+	return err
+}
+
 const assetExists = `-- name: AssetExists :one
 SELECT EXISTS (SELECT 1 FROM assets WHERE hash = $1)
 `
@@ -215,6 +234,25 @@ func (q *Queries) GetSnapshotAsset(ctx context.Context, arg GetSnapshotAssetPara
 	return i, err
 }
 
+const isMember = `-- name: IsMember :one
+SELECT EXISTS (
+    SELECT 1 FROM members
+    WHERE review_id = $1 AND user_id = $2 AND removed_at IS NULL
+)
+`
+
+type IsMemberParams struct {
+	ReviewID uuid.UUID
+	UserID   uuid.UUID
+}
+
+func (q *Queries) IsMember(ctx context.Context, arg IsMemberParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isMember, arg.ReviewID, arg.UserID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const linkSnapshotAsset = `-- name: LinkSnapshotAsset :exec
 INSERT INTO snapshot_assets (snapshot_id, asset_hash)
 VALUES ($1, $2)
@@ -229,6 +267,50 @@ type LinkSnapshotAssetParams struct {
 func (q *Queries) LinkSnapshotAsset(ctx context.Context, arg LinkSnapshotAssetParams) error {
 	_, err := q.db.Exec(ctx, linkSnapshotAsset, arg.SnapshotID, arg.AssetHash)
 	return err
+}
+
+const listReviewsForUser = `-- name: ListReviewsForUser :many
+SELECT r.id, r.title, r.source_url, r.created_at, m.role
+FROM members m
+JOIN reviews r ON r.id = m.review_id
+WHERE m.user_id = $1 AND m.removed_at IS NULL AND r.current_snapshot_id IS NOT NULL
+ORDER BY r.created_at DESC
+LIMIT 100
+`
+
+type ListReviewsForUserRow struct {
+	ID        uuid.UUID
+	Title     string
+	SourceUrl string
+	CreatedAt time.Time
+	Role      string
+}
+
+// The reviews a user may open, newest first.
+func (q *Queries) ListReviewsForUser(ctx context.Context, userID uuid.UUID) ([]ListReviewsForUserRow, error) {
+	rows, err := q.db.Query(ctx, listReviewsForUser, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListReviewsForUserRow
+	for rows.Next() {
+		var i ListReviewsForUserRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.SourceUrl,
+			&i.CreatedAt,
+			&i.Role,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const markSnapshotCapturing = `-- name: MarkSnapshotCapturing :execrows

@@ -45,12 +45,17 @@ func (s *Signer) Issue(snapshotID uuid.UUID, ttl time.Duration) string {
 	token = append(token, snapshotID[:]...)
 	token = binary.BigEndian.AppendUint64(token, uint64(s.now().Add(ttl).Unix())) //nolint:gosec // times after 1970
 	token = append(token, s.mac(token)...)
-	return base64.RawURLEncoding.EncodeToString(token)
+	return encoding.EncodeToString(token)
 }
+
+// encoding is strict: the last character of a token has bits to spare, and
+// a lenient decoder would take several spellings of it for the same token.
+// There is one spelling of each token, the one Issue returns.
+var encoding = base64.RawURLEncoding.Strict()
 
 // Verify returns the snapshot a token grants access to.
 func (s *Signer) Verify(token string) (uuid.UUID, error) {
-	raw, err := base64.RawURLEncoding.DecodeString(token)
+	raw, err := encoding.DecodeString(token)
 	if err != nil || len(raw) != tokenSize {
 		return uuid.Nil, ErrInvalid
 	}
