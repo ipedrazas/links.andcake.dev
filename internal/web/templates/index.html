@@ -6,18 +6,50 @@
 </head>
 <body>
   <main class="start">
+    {{if .User}}{{template "account" .User}}{{end}}
     <h1>Snapshot &amp; Comment</h1>
     <p>Paste the address of a public web page. We take a frozen copy of it that you and the people you invite can comment on.</p>
-    <form method="post" action="/reviews">
+    <form class="start-form" method="post" action="/reviews">
       <label for="url">Page address</label>
       <div class="row">
-        <input id="url" name="url" type="url" inputmode="url" required autofocus
+        <input id="url" name="url" type="url" inputmode="url" required {{if not .EmailError}}{{if not .NameError}}autofocus{{end}}{{end}}
                placeholder="https://example.com/a-blog-post" value="{{.URL}}"
-               {{if .Error}}aria-invalid="true" aria-describedby="url-error"{{end}}>
-        <button type="submit">Create review</button>
+               {{if .URLError}}aria-invalid="true" aria-describedby="url-error"{{end}}>
+        {{if .User}}<button type="submit">Create review</button>{{end}}
       </div>
-      {{if .Error}}<p id="url-error" class="error" role="alert">{{.Error}}</p>{{end}}
+      {{if .URLError}}<p id="url-error" class="error" role="alert">{{.URLError}}</p>{{end}}
+
+      {{if not .User}}
+        <label for="email">Your email</label>
+        <input id="email" name="email" type="email" autocomplete="email" required value="{{.Email}}"
+               aria-describedby="email-hint{{if .EmailError}} email-error{{end}}" {{if .EmailError}}aria-invalid="true" autofocus{{end}}>
+        {{if .EmailError}}<p id="email-error" class="error" role="alert">{{.EmailError}}</p>{{end}}
+        <p id="email-hint" class="hint">We send a sign-in link to this address. There is no password.</p>
+
+        <label for="name">Your name</label>
+        <input id="name" name="name" type="text" autocomplete="name" required maxlength="80" value="{{.Name}}"
+               aria-describedby="name-hint{{if .NameError}} name-error{{end}}" {{if .NameError}}aria-invalid="true" autofocus{{end}}>
+        {{if .NameError}}<p id="name-error" class="error" role="alert">{{.NameError}}</p>{{end}}
+        <p id="name-hint" class="hint">Shown next to your comments.</p>
+
+        <button type="submit">Create review</button>
+        <p class="hint">Been here before? <a href="/signin">Sign in</a> to see your reviews.</p>
+      {{end}}
     </form>
+
+    {{if .Reviews}}
+      <section class="your-reviews" aria-labelledby="your-reviews">
+        <h2 id="your-reviews">Your reviews</h2>
+        <ul>
+          {{range .Reviews}}
+            <li>
+              <a href="/reviews/{{.ID}}">{{.Title}}</a>
+              <span class="hint">started <time datetime="{{.CreatedAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.CreatedAt.Format "2 Jan 2006"}}</time></span>
+            </li>
+          {{end}}
+        </ul>
+      </section>
+    {{end}}
   </main>
 </body>
 </html>

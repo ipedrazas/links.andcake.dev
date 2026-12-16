@@ -15,9 +15,11 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/ipedrazas/links.andcake.dev/internal/auth"
 	"github.com/ipedrazas/links.andcake.dev/internal/config"
 	"github.com/ipedrazas/links.andcake.dev/internal/httpserver"
 	"github.com/ipedrazas/links.andcake.dev/internal/jobs"
@@ -72,19 +74,22 @@ func serve(logger *slog.Logger) error {
 			return err
 		}
 	}
-	// There is no sign-in yet: anyone can act as either stand-in user. Do
-	// not expose the server to the internet in this state.
-	users, err := reviews.DevUsers(ctx, pool)
-	if err != nil {
-		return err
+	limits := auth.DefaultLimits
+	if cfg.LinksPerEmail > 0 {
+		limits.PerEmail = cfg.LinksPerEmail
+	}
+	if cfg.LinksPerIP > 0 {
+		limits.PerIP = cfg.LinksPerIP
 	}
 
 	app := &httpserver.App{
 		DB:             pool,
 		Reviews:        reviews.NewService(pool, queue),
+		Auth:           auth.NewService(pool, auth.Options{Queue: queue, Limits: limits}),
 		Tokens:         tokens,
 		SnapshotOrigin: cfg.SnapshotOrigin,
-		Users:          users,
+		SecureCookies:  strings.HasPrefix(cfg.AppOrigin, "https://"),
+		TrustProxy:     cfg.TrustProxy,
 		Logger:         logger,
 	}
 	appHandler, err := app.Handler()

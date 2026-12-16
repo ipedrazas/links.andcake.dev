@@ -100,6 +100,10 @@ tasks:
       BASE_URL: 'http://localhost:{{.SERVER_PORT | default "8080"}}'
       SNAPSHOT_URL: 'http://localhost:{{.SNAPSHOT_PORT | default "8081"}}'
       BROWSER_URL: 'ws://127.0.0.1:{{.CHROME_PORT | default "9222"}}'
+      # Where sign-in emails are caught, and the stack's database: the tests
+      # read the first and set up accounts in the second.
+      MAILPIT_URL: 'http://localhost:{{.MAILPIT_UI_PORT | default "8025"}}'
+      DATABASE_URL: 'postgres://links:links@localhost:{{.POSTGRES_PORT | default "5432"}}/links?sslmode=disable'
     cmds:
       - "{{.E2E_COMPOSE}} up --build --detach --wait"
       # The test browser remembers where the server was; after a rebuild the

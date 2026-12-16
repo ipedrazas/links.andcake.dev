@@ -3,10 +3,8 @@
 package e2e
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -43,25 +41,8 @@ func liveReview(t *testing.T, pageURL string) (reviewID, snapshotID string) {
 // postJSON sends a JSON request to the app and returns the response.
 func postJSON(t *testing.T, path, contentType string, body any) response {
 	t.Helper()
-	data, err := json.Marshal(body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, env(t, "BASE_URL")+path, bytes.NewReader(data))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", contentType)
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close() //nolint:errcheck // test helper
-	text, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return response{Code: resp.StatusCode, Header: resp.Header, Body: string(text)}
+	owner, _ := team(t)
+	return api(t, http.MethodPost, path, owner.Session, body, "Content-Type", contentType)
 }
 
 type object = map[string]any

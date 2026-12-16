@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 
+	"github.com/ipedrazas/links.andcake.dev/internal/mail"
 	"github.com/ipedrazas/links.andcake.dev/internal/objectstore"
 )
 
@@ -21,6 +23,14 @@ type Config struct {
 	AppOrigin          string // public URL of the app, e.g. https://links.andcake.dev
 	SnapshotOrigin     string // public URL of the snapshot origin
 	SnapshotTokenKey   []byte
+	// TrustProxy says the server sits behind our own reverse proxy, so the
+	// visitor's address is the one the proxy reports.
+	TrustProxy bool
+	// Limits on sign-in links per hour; zero means the default.
+	LinksPerEmail, LinksPerIP int
+
+	// Mail, for the worker. AppOrigin is needed too: links point to it.
+	Mail mail.Config
 
 	// Worker.
 	ChromeURL string
@@ -31,7 +41,7 @@ type Config struct {
 }
 
 // Load reads the settings named by groups: "database", "server", "worker",
-// "objectstore".
+// "mail", "objectstore".
 func Load(groups ...string) (Config, error) {
 	c := Config{}
 	for _, group := range groups {
@@ -47,8 +57,21 @@ func Load(groups ...string) (Config, error) {
 			if c.AppOrigin != "" && c.AppOrigin == c.SnapshotOrigin {
 				c.problems = append(c.problems, "APP_ORIGIN and SNAPSHOT_ORIGIN must differ: snapshots are isolated by being on another origin")
 			}
+			c.TrustProxy = os.Getenv("TRUST_PROXY") == "true"
+			c.LinksPerEmail = c.count("LINKS_PER_EMAIL_PER_HOUR")
+			c.LinksPerIP = c.count("LINKS_PER_IP_PER_HOUR")
 		case "worker":
 			c.ChromeURL = c.require("CHROME_URL")
+		case "mail":
+			c.AppOrigin = c.origin("APP_ORIGIN")
+			c.Mail = mail.Config{
+				From:         c.require("MAIL_FROM"),
+				ResendAPIKey: os.Getenv("RESEND_API_KEY"),
+				SMTPAddr:     os.Getenv("SMTP_ADDR"),
+			}
+			if (c.Mail.ResendAPIKey == "") == (c.Mail.SMTPAddr == "") {
+				c.problems = append(c.problems, "set exactly one of RESEND_API_KEY and SMTP_ADDR")
+			}
 		case "objectstore":
 			c.ObjectStore = objectstore.Config{
 				Endpoint:  c.require("S3_ENDPOINT"),
@@ -92,6 +115,21 @@ func (c *Config) origin(key string) string {
 		c.problems = append(c.problems, key+" must be an origin such as https://example.com")
 	}
 	return value
+}
+
+// count reads an optional setting that must be a positive whole number.
+// Unset is zero.
+func (c *Config) count(key string) int {
+	value := os.Getenv(key)
+	if value == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(value)
+	if err != nil || n < 1 {
+		c.problems = append(c.problems, key+" must be a whole number above zero")
+		return 0
+	}
+	return n
 }
 
 func envOr(key, fallback string) string {

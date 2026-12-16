@@ -74,6 +74,33 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error
 	return i, err
 }
 
+const setDisplayNameIfNone = `-- name: SetDisplayNameIfNone :one
+UPDATE users
+SET display_name = coalesce(nullif(btrim(display_name), ''), $2)
+WHERE id = $1
+RETURNING id, email, display_name, is_admin, disabled_at, created_at
+`
+
+type SetDisplayNameIfNoneParams struct {
+	ID          uuid.UUID
+	DisplayName *string
+}
+
+// Gives a user a display name unless they already have one.
+func (q *Queries) SetDisplayNameIfNone(ctx context.Context, arg SetDisplayNameIfNoneParams) (User, error) {
+	row := q.db.QueryRow(ctx, setDisplayNameIfNone, arg.ID, arg.DisplayName)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.DisplayName,
+		&i.IsAdmin,
+		&i.DisabledAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const upsertUser = `-- name: UpsertUser :one
 INSERT INTO users (email, display_name)
 VALUES ($1, $2)

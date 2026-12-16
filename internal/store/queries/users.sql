@@ -17,3 +17,10 @@ RETURNING *;
 -- name: GetUser :one
 SELECT * FROM users
 WHERE id = $1;
+
+-- name: SetDisplayNameIfNone :one
+-- Gives a user a display name unless they already have one.
+UPDATE users
+SET display_name = coalesce(nullif(btrim(display_name), ''), sqlc.narg(display_name))
+WHERE id = $1
+RETURNING *;

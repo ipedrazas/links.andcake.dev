@@ -7,3 +7,10 @@ node_modules/
 /bin/
 /tmp/
 .task/
+
+# Binaries built in place by `go build ./cmd/...`
+/capture
+/egress
+/migrate
+/server
+/worker

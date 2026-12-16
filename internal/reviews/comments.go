@@ -38,7 +38,7 @@ func (s *Service) Reply(ctx context.Context, threadID, authorID uuid.UUID, body 
 	}
 
 	var result *Thread
-	err = s.locked(ctx, reviewID, func(_ pgx.Tx, queries *dbgen.Queries, review *Review) error {
+	err = s.locked(ctx, reviewID, authorID, func(_ pgx.Tx, queries *dbgen.Queries, review *Review) error {
 		thread, err := openThread(ctx, queries, review, threadID)
 		if err != nil {
 			return err
@@ -127,7 +127,7 @@ func (s *Service) changeComment(
 	}
 
 	var result *Thread
-	err = s.locked(ctx, reviewID, func(_ pgx.Tx, queries *dbgen.Queries, review *Review) error {
+	err = s.locked(ctx, reviewID, userID, func(_ pgx.Tx, queries *dbgen.Queries, review *Review) error {
 		// Read again under the lock: the comment may have been deleted
 		// since it was found.
 		comment, err := queries.GetComment(ctx, commentID)

@@ -39,7 +39,7 @@ func (s *Service) settle(
 	}
 
 	var result *Thread
-	err = s.locked(ctx, reviewID, func(_ pgx.Tx, queries *dbgen.Queries, review *Review) error {
+	err = s.locked(ctx, reviewID, userID, func(_ pgx.Tx, queries *dbgen.Queries, review *Review) error {
 		thread, err := openThread(ctx, queries, review, threadID)
 		if err != nil {
 			return err

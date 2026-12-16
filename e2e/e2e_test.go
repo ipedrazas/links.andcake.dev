@@ -51,7 +51,23 @@ type response struct {
 	Body   string
 }
 
+// do sends a request as the owner the tests share: requests to the app
+// carry that person's session. Use anonymous for a visitor who is not
+// signed in.
 func do(t *testing.T, method, target string, form url.Values) response {
+	t.Helper()
+	owner, _ := team(t)
+	return send(t, method, target, owner.Session, form)
+}
+
+func anonymous(t *testing.T, method, target string, form url.Values) response {
+	t.Helper()
+	return send(t, method, target, "", form)
+}
+
+// send sends a request, with a session if one is given and the request
+// goes to the app. A form, if there is one, is the body.
+func send(t *testing.T, method, target, session string, form url.Values, headers ...string) response {
 	t.Helper()
 	var body io.Reader
 	if form != nil {
@@ -63,6 +79,12 @@ func do(t *testing.T, method, target string, form url.Values) response {
 	}
 	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	if session != "" && strings.HasPrefix(target, env(t, "BASE_URL")) {
+		req.Header.Set("Cookie", sessionCookie+"="+session)
+	}
+	for i := 0; i+1 < len(headers); i += 2 {
+		req.Header.Set(headers[i], headers[i+1])
 	}
 	resp, err := client.Do(req)
 	if err != nil {

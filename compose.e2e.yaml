@@ -24,3 +24,10 @@ services:
       # service name, so pages must name the origins that way.
       APP_ORIGIN: http://server:8080
       SNAPSHOT_ORIGIN: http://server:8081
+      # Every test signs in from the same address; the limit per email
+      # address still applies and is tested.
+      LINKS_PER_IP_PER_HOUR: "100000"
+
+  worker:
+    environment:
+      APP_ORIGIN: http://server:8080
