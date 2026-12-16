@@ -1,0 +1,88 @@
+name: Deploy
+
+# Started by hand. The `production` environment asks one of its required
+# reviewers to approve before the job runs (set that up in the repository's
+# settings; docs/deploy.md says how).
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Image tag to deploy, a full commit id from main. Empty means the commit this is run from.
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to production
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      IMAGE_TAG: ${{ inputs.tag || github.sha }}
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_PATH: ${{ vars.DEPLOY_PATH || '/opt/links' }}
+      APP_DOMAIN: ${{ vars.APP_DOMAIN }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the tag
+        run: |
+          case "$IMAGE_TAG" in
+            *[!A-Za-z0-9._-]*|"") echo "::error::'$IMAGE_TAG' is not an image tag"; exit 1 ;;
+          esac
+
+      - name: Set up SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          # The server's key is pinned: a server that answers with another
+          # key is not ours.
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<CONFIG
+          Host production
+            HostName $DEPLOY_HOST
+            User $DEPLOY_USER
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+          CONFIG
+
+      - name: Copy the stack's files
+        # Everything in deploy/ except secrets, which live only on the server.
+        run: |
+          tar -C deploy --exclude=.env --exclude=release.env -cz . |
+            ssh production "mkdir -p '$DEPLOY_PATH' && tar -xz -C '$DEPLOY_PATH'"
+
+      - name: Migrate, restart and wait for health
+        run: ssh production "'$DEPLOY_PATH/deploy.sh' '$IMAGE_TAG'"
+
+      - name: Check the app from outside
+        run: |
+          for attempt in 1 2 3 4 5 6; do
+            if curl --fail --silent --show-error --max-time 10 "https://$APP_DOMAIN/healthz"; then
+              echo
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::https://$APP_DOMAIN/healthz did not answer with success"
+          exit 1
+
+      - name: Show what is running
+        if: always()
+        run: ssh production "cd '$DEPLOY_PATH' && docker compose --env-file .env --env-file release.env ps" || true
+
+      - name: Remove the key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

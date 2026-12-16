@@ -74,8 +74,8 @@ All public IDs are UUIDs (v7). Secrets (login tokens, session tokens) are stored
 | `snapshots` | id, review_id, version, status (pending, capturing, ready, failed), mode (full, reader), error, content_hash, storage_key, byte_size, captured_at, accepted_at |
 | `assets` | hash (primary key), content_type, byte_size, storage_key |
 | `snapshot_assets` | snapshot_id, asset_hash |
-| `members` | review_id, user_id, role (owner, reviewer), notify (off, instant, digest), invited_at, joined_at, removed_at |
-| `login_tokens` | token_hash, user_id, review_id (null for plain sign-in), expires_at, used_at |
+| `members` | review_id, user_id, role (owner, reviewer), notify (off, instant, digest; from phase 12), invited_at, joined_at, removed_at |
+| `login_tokens` | token_hash, user_id, display_name and source_url (what the person typed when starting a review signed out), review_id (for invites, from phase 9), expires_at, used_at |
 | `sessions` | token_hash, user_id, created_at, expires_at |
 | `threads` | id, snapshot_id, author_id, selector (JSONB), status (open, resolved), resolved_by, resolved_at, created_at |
 | `comments` | id, thread_id, author_id, body, created_at, edited_at, deleted_at |
@@ -117,12 +117,16 @@ Safety rules that apply from the first capture:
 
 - **Magic links**: single use, 15-minute expiry for sign-in and 7 days for invites, bound to one user. The GET page only shows a confirm button and the POST consumes the token, so email scanners that prefetch links don't burn them.
 - **Sessions**: opaque random token in a cookie, 30-day sliding expiry.
+- **Starting a review signed out**: the page address, email and name are held with the sign-in link, and the review is created when the link is confirmed. Nothing is captured, and no name is set, on the say-so of someone who has not shown they own the address (decided in phase 8).
+- **Link secrets never rest in the queue**: the web request only queues "send a link to this address"; the worker makes the secret, stores its hash and sends it.
+- **Membership is the access rule from phase 8 on**: the `members` table arrived with sign-in, with the owner as the only member until phase 9 adds invitations. To anyone who is not a member a review does not exist (404).
+- **Rate limits**: fixed one-hour windows counted in Postgres. Sign-in links: 5 per address, 30 per IP address (IPv6 by /64).
 - **Authorisation**: one policy function per action, implementing the PRD's "who can do what" table, called by every handler. Disabled reviews and accounts are refused in the same place.
 - **CSRF**: `SameSite=Lax` plus an origin check on every state-changing request.
 
 ### Local development, tests and CI
 
-- **Compose services**: `postgres`, `minio`, `mailpit`, `chrome`, `server`, `worker`, and a one-shot `migrate`. A production override adds Caddy (TLS for both domains) and removes MinIO and Mailpit.
+- **Compose services**: `postgres`, `minio`, `mailpit`, `chrome`, `server`, `worker`, and a one-shot `migrate`. Production has its own Compose file, `deploy/compose.yaml`, with Caddy (TLS for both domains) and a backup service, and without the object store and mail catcher.
 - **Taskfile targets**: `dev`, `up`, `down`, `generate` (sqlc and the TypeScript bundles), `migrate`, `lint`, `test` (unit), `test:integration`, `test:e2e`, `build`, and `ci` (everything CI runs, in order). CI calls Taskfile targets only, so local and CI runs are the same commands.
 - **Test levels**:
   - Unit: plain `go test`, no containers.
